@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from shlex import join
 
 STASH_LABEL = "dbt-plan-run-temp"
 
@@ -38,6 +39,10 @@ class StashError(RuntimeError):
 
 class CheckoutError(RuntimeError):
     """The baseline ref could not be checked out, so it cannot be compiled."""
+
+
+class HeadRestoreError(CheckoutError):
+    """The original checkout could not be restored after compiling the baseline."""
 
 
 @dataclass
@@ -148,23 +153,27 @@ def clean_worktree(project_dir: Path, *, has_changes: bool) -> Iterator[StashSta
 
     try:
         yield state
-    finally:
+    except HeadRestoreError as exc:
         if state.ref is not None:
+            state.restore_failed = True
+            raise HeadRestoreError(
+                f"{exc}\n"
+                "  Your changes are still in the stash. After restoring HEAD, run:\n"
+                f"  git stash apply --index {state.ref}"
+            ) from exc
+        raise
+    finally:
+        if state.ref is not None and not state.restore_failed:
             state.restore_failed = _restore(project_dir, state.ref)
 
 
-def _current_head(project_dir: Path) -> str | None:
-    """What to come back to: the branch name if on one, otherwise the commit.
-
-    `--short` matters. `git checkout refs/heads/feature` detaches at that commit
-    instead of switching to the branch, so coming back with the full ref name
-    leaves the user on a detached HEAD -- which is the thing this is for avoiding.
-    """
-    branch = _git(project_dir, "symbolic-ref", "--quiet", "--short", "HEAD")
-    if branch.returncode == 0 and branch.stdout.strip():
-        return branch.stdout.strip()
+def _current_head(project_dir: Path) -> tuple[str, bool] | None:
+    """Return the branch name or commit, and whether HEAD is detached."""
+    branch = _git(project_dir, "symbolic-ref", "--quiet", "HEAD")
+    if branch.returncode == 0 and (ref := branch.stdout.strip()):
+        return ref.removeprefix("refs/heads/"), False
     commit = _git(project_dir, "rev-parse", "HEAD")
-    return commit.stdout.strip() if commit.returncode == 0 else None
+    return (commit.stdout.strip(), True) if commit.returncode == 0 else None
 
 
 def merge_base(project_dir: Path, ref: str) -> str:
@@ -206,23 +215,25 @@ def borrowed_head(project_dir: Path, ref: str | None) -> Iterator[str | None]:
         yield None
         return
 
-    original = _current_head(project_dir)
-    if original is None:
+    original_head = _current_head(project_dir)
+    if original_head is None:
         raise CheckoutError("could not read HEAD, so there is nothing to come back to")
-
-    checkout = _git(project_dir, "checkout", "--detach", "--quiet", ref)
-    if checkout.returncode != 0:
-        raise CheckoutError(checkout.stderr.strip())
+    original, detached = original_head
 
     try:
+        # A branch can have the same name as a commit hash. ^0 asks Git for the commit.
+        checkout = _git(project_dir, "checkout", "--detach", "--quiet", f"{ref}^0", "--")
+        if checkout.returncode != 0:
+            raise CheckoutError(checkout.stderr.strip())
         yield ref
     finally:
-        back = _git(project_dir, "checkout", "--quiet", original)
-        if back.returncode != 0:
-            print(
-                "Error: could not return HEAD to where it was:\n"
-                f"{back.stderr.strip()}\n"
-                f"  You are on a detached HEAD at {ref[:12]}.\n"
-                f"  Recover with: git checkout {original}",
-                file=sys.stderr,
-            )
+        # A failing post-checkout hook can leave HEAD moved even on checkout error.
+        if _current_head(project_dir) != original_head:
+            restore_args = ("--detach", f"{original}^0") if detached else (original,)
+            back = _git(project_dir, "checkout", "--quiet", *restore_args, "--")
+            if back.returncode != 0 or _current_head(project_dir) != original_head:
+                detail = back.stderr.strip() or "checkout completed at a different HEAD"
+                raise HeadRestoreError(
+                    f"could not return HEAD to {original}:\n{detail}\n"
+                    f"  Recover with: {join(('git', 'checkout', *restore_args, '--'))}"
+                )

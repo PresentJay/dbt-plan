@@ -110,6 +110,24 @@ class TestBorrowedHead:
             pass
         assert _git(repo, "rev-parse", "HEAD").stdout.strip() == started_at
 
+    def test_it_restores_a_branch_that_shares_its_name_with_a_tag(self, repo):
+        base = merge_base(repo, "main")
+        _git(repo, "tag", "feature", base)
+        with borrowed_head(repo, base):
+            assert _head(repo) == "HEAD"
+        assert _git(repo, "symbolic-ref", "HEAD").stdout.strip() == "refs/heads/feature"
+
+    def test_it_restores_a_detached_commit_that_shares_its_sha_with_a_branch(self, repo):
+        base = merge_base(repo, "main")
+        _git(repo, "checkout", "-q", "--detach")
+        original = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "branch", original, base)
+        _git(repo, "branch", base, original)
+        with borrowed_head(repo, base):
+            assert _git(repo, "rev-parse", "HEAD").stdout.strip() == base
+        assert _git(repo, "symbolic-ref", "-q", "HEAD", check=False).returncode != 0
+        assert _git(repo, "rev-parse", "HEAD").stdout.strip() == original
+
     def test_a_ref_that_cannot_be_checked_out_leaves_head_alone(self, repo):
         with (
             pytest.raises(CheckoutError),
@@ -121,6 +139,28 @@ class TestBorrowedHead:
 
 class TestTheTwoRestoresTogether:
     """HEAD has to come back before the stash is popped, or the work lands wrong."""
+
+    def test_post_checkout_failure_restores_branch_before_applying_stash(self, repo):
+        base = merge_base(repo, "main")
+        (repo / "staged.sql").write_text("select 3", encoding="utf-8")
+        _git(repo, "add", "staged.sql")
+        (repo / "untracked.sql").write_text("select 4", encoding="utf-8")
+        original_status = _git(repo, "status", "--porcelain").stdout
+        _git(repo, "config", "core.hooksPath", ".git/hooks")
+        hook = repo / ".git/hooks/post-checkout"
+        hook.write_text(f'#!/bin/sh\n[ "$2" != "{base}" ]\n', encoding="utf-8")
+        hook.chmod(0o755)
+
+        with (
+            pytest.raises(CheckoutError),
+            clean_worktree(repo, has_changes=True),
+            borrowed_head(repo, base),
+        ):
+            pytest.fail("should not compile after a checkout error")
+
+        assert _head(repo) == "feature"
+        assert _git(repo, "status", "--porcelain").stdout == original_status
+        assert _git(repo, "stash", "list").stdout == ""
 
     def test_uncommitted_work_survives_a_borrowed_head(self, repo):
         (repo / "m.sql").write_text("SELECT 2 AS a, 3 AS b\n", encoding="utf-8")
@@ -202,3 +242,41 @@ class TestThroughTheCommand:
         assert _head(repo) == "feature"
         assert (repo / "m.sql").read_text(encoding="utf-8") == "SELECT 2 AS a, 3 AS b\n"
         assert _git(repo, "stash", "list").stdout.strip() == ""
+
+    @pytest.mark.parametrize("dirty", [False, True])
+    def test_failed_head_restore_stops_run_and_keeps_work_in_stash(
+        self, repo, tmp_path, capsys, monkeypatch, dirty
+    ):
+        from dbt_plan import cli
+
+        if dirty:
+            (repo / "staged.sql").write_text("select 3", encoding="utf-8")
+            _git(repo, "add", "staged.sql")
+            (repo / "untracked.sql").write_text("select 4", encoding="utf-8")
+        other = tmp_path / "other"
+
+        def snapshot(args):
+            # Simulate another worktree taking the branch while run has it detached.
+            _git(repo, "worktree", "add", "--quiet", str(other), "feature")
+
+        monkeypatch.setattr(cli, "_do_snapshot", snapshot)
+        monkeypatch.setattr(cli, "_do_check", lambda args: 0)
+        args = self._args(repo)
+        args.against = "main"
+
+        assert self._run(args) == 3
+        output = capsys.readouterr()
+        assert "could not return HEAD" in output.err
+        assert "Compiling current state" not in output.err
+        assert _head(repo) == "HEAD"
+        assert _git(repo, "status", "--porcelain").stdout == ""
+        if dirty:
+            saved = _git(repo, "rev-parse", "stash@{0}").stdout.strip()
+            assert f"git stash apply --index {saved}" in output.err
+            _git(repo, "worktree", "remove", str(other))
+            _git(repo, "checkout", "feature")
+            _git(repo, "stash", "apply", "--index", saved)
+            assert _git(repo, "status", "--porcelain").stdout.splitlines() == [
+                "A  staged.sql",
+                "?? untracked.sql",
+            ]

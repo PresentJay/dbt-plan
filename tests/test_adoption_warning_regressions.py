@@ -197,14 +197,15 @@ def comment_project(tmp_path, *, kind="comment", aliased=False):
         node["config"]["post-hook"] = [f"select * from {parent}"]
     elif kind == "custom":
         node["config"]["materialized"] = "custom"
-    elif kind == "parent-uncompiled":
+    old = copy.deepcopy(manifest)
+    old["nodes"]["model.bookshop.orders"]["compiled_code"] = "select 1 as id, 2 as tax"
+
+    if kind == "parent-uncompiled":
         manifest["nodes"]["model.bookshop.orders"]["compiled"] = False
     elif kind == "uncompiled":
         node["compiled"] = False
     elif kind == "mismatch":
         node["compiled_code"] = "select 99 as id"
-    old = copy.deepcopy(manifest)
-    old["nodes"]["model.bookshop.orders"]["compiled_code"] = "select 1 as id, 2 as tax"
     save(tmp_path, old, True)
     save(tmp_path, manifest)
     return manifest

@@ -1512,6 +1512,143 @@ class TestAudit24RulesAgainstRealDbt:
         assert report["uncompiled_models"] == [], result.stdout
         return result, report
 
+    def test_baseline_validation_keeps_sql_models_distinct_from_snapshots(self, rule_project):
+        project = rule_project
+        (project / "models/orders.sql").write_text("select 1 as id", encoding="utf-8")
+        (project / "snapshots").mkdir()
+        (project / "snapshots/orders.sql").write_text(
+            "{% snapshot orders %}\n"
+            "{{ config(target_schema='history', unique_key='id', strategy='check', check_cols='all') }}\n"
+            "select 1 as id, 2 as amount\n{% endsnapshot %}\n",
+            encoding="utf-8",
+        )
+        _dbt_compile(project)
+        snapshot = _dbt_plan(["snapshot", "--project-dir", str(project)])
+        assert snapshot.returncode == 0, snapshot.stdout + snapshot.stderr
+        result = _dbt_plan(["check", "--project-dir", str(project), "--format", "json"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["summary"]["total"] == 0
+
+    def test_partial_compile_cannot_save_or_use_stale_baseline_sql(self, rule_project):
+        from dbt_plan.snapshot_integrity import write_snapshot_inventory
+
+        project = rule_project
+        model = project / "models/orders.sql"
+        narrow = _RUN_BASE_SQL.replace(", 2 as amount", "")
+        model.write_text(narrow, encoding="utf-8")
+        (project / "models/keeper.sql").write_text("select 1 as id", encoding="utf-8")
+        _dbt_compile(project)
+        snapshot = ["snapshot", "--project-dir", str(project)]
+        assert _dbt_plan(snapshot).returncode == 0
+        base = project / ".dbt-plan/base"
+
+        def snapshot_bytes():
+            return {p.relative_to(base): p.read_bytes() for p in base.rglob("*") if p.is_file()}
+
+        previous = snapshot_bytes()
+        model.write_text(_RUN_BASE_SQL, encoding="utf-8")
+        partial = subprocess.run(
+            [_DBT, "compile", "--profiles-dir", ".", "--no-partial-parse", "--select", "keeper"],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert partial.returncode == 0, partial.stdout + partial.stderr
+        target = project / "target"
+        manifest = target / "manifest.json"
+        orders = json.loads(manifest.read_bytes())["nodes"]["model.audit24_rules.orders"]
+        assert "amount" in orders["raw_code"]
+        assert "amount" not in (target / "compiled/audit24_rules/models/orders.sql").read_text()
+
+        refused_capture = _dbt_plan(snapshot)
+        after_capture = snapshot_bytes()
+        # Older versions could write a valid inventory covering the mismatched pair.
+        old_base = project / ".dbt-plan/old-base"
+        shutil.copytree(base, old_base)
+        shutil.copy2(manifest, old_base / "manifest.json")
+        write_snapshot_inventory(old_base)
+
+        _dbt_compile(project)
+        assert _dbt_plan(snapshot).returncode == 0
+        model.write_text(narrow, encoding="utf-8")
+        _dbt_compile(project)
+        check = ["check", "--project-dir", str(project), "--format", "json"]
+        control = _dbt_plan(check)
+        assert control.returncode == 1, control.stdout + control.stderr
+        assert json.loads(control.stdout)["models"][0]["columns_removed"] == ["amount"]
+        refused_check = _dbt_plan([*check, "--base-dir", str(old_base), "--fail-on", "never"])
+
+        assert (refused_capture.returncode, refused_check.returncode) == (3, 3)
+        assert after_capture == previous
+        assert refused_check.stdout == ""
+        for refused in (refused_capture, refused_check):
+            assert "compiled SQL does not match" in refused.stderr
+            assert "orders" in refused.stderr
+
+    def test_column_shape_changes_do_not_report_safe(self, rule_project):
+        import duckdb
+
+        project = rule_project
+        cases = {
+            "named_union": (
+                "select 1 as id union all by name select 2 as id, 3 as amount",
+                "select 1 as id union all by name select 2 as id",
+            ),
+            "struct_unpack": (
+                "select unnest({'id': 1, 'amount': 2}) as payload",
+                "select unnest({'id': 1}) as payload",
+            ),
+            "expanded_columns": (
+                r"select columns(*) as '\0' from (select 1 as id, 2 as amount) t",
+                r"select columns(*) as '\0' from (select 1 as id) t",
+            ),
+            "scoped_cte": (
+                "(with carrier as (select 1 as id, 2 as amount) select * from carrier)",
+                "(with carrier as (select 1 as id) select * from carrier)",
+            ),
+            "plain": ("select 1 as id, 2 as amount", "select 1 as id"),
+        }
+        (project / "models/carrier.sql").write_text("select 1 as id", encoding="utf-8")
+        config = "{{ config(materialized='incremental', on_schema_change='sync_all_columns') }}\n"
+
+        def write_models(revision):
+            for name, queries in cases.items():
+                (project / f"models/{name}.sql").write_text(
+                    config + queries[revision], encoding="utf-8"
+                )
+
+        def target_columns():
+            with duckdb.connect(str(project / "dev.duckdb"), read_only=True) as con:
+                return {
+                    name: [
+                        d[0] for d in con.execute(f"select * from main.{name} limit 0").description
+                    ]
+                    for name in cases
+                }
+
+        write_models(0)
+        self._snapshot_built(project)
+        assert target_columns() == dict.fromkeys(cases, ["id", "amount"])
+        write_models(1)
+        result, report = self._check(project)
+        built = _dbt_run(project)
+        assert built.returncode == 0, built.stdout + built.stderr
+        assert target_columns() == dict.fromkeys(cases, ["id"])
+
+        assert result.returncode == 1
+        assert set(report["parse_failures"]) == {
+            "named_union",
+            "struct_unpack",
+            "expanded_columns",
+        }
+        models = {m["model_name"]: m for m in report["models"]}
+        for name in ("named_union", "struct_unpack", "expanded_columns"):
+            assert models[name]["safety"] == "warning"
+        for name in ("scoped_cte", "plain"):
+            assert models[name]["safety"] == "destructive"
+            assert models[name]["columns_removed"] == ["amount"]
+
     @pytest.mark.parametrize("osc", ["ignore", "fail", "append_new_columns", "sync_all_columns"])
     @pytest.mark.parametrize("change", ["add", "remove"])
     def test_incremental_schema_change_on_existing_target(self, rule_project, osc, change):
