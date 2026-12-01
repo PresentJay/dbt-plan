@@ -43,6 +43,12 @@ symlinks or Windows junctions without reading their targets. Replace links with
 regular compiled files before capturing a baseline. A missing or unreadable
 manifest also fails capture with exit 3 and preserves the old baseline.
 
+Capture returns the same error when a model's SQL conflicts with compilation
+evidence from the manifest or its matching `run_results.json`. For example,
+`dbt compile --select` can leave SQL from an earlier revision in `target/compiled`.
+`check` also refuses an existing baseline when its saved manifest shows such a
+mismatch. Compile the intended baseline revision and capture it again.
+
 The inventory is written and validated in the staging directory before
 publication. A hashing, writing, layout, or inventory validation failure leaves
 all previous baseline bytes, including its inventory, intact; retrying capture

@@ -195,26 +195,59 @@ def _compilation_results(manifest_path: Path, manifest: dict) -> dict | None:
     return None
 
 
-def _compiled_input_is_current(node_id, raw, path, manifest_path, invocation, results):
-    """Validate model or test SQL before using it as evidence of safety."""
+def _compiled_input_evidence(node_id, raw, path, invocation, results) -> bool | None:
+    """Validate SQL against compilation artifacts, if they carry evidence."""
     compiled_code = raw.get("compiled_code")
     if raw.get("compiled") is False:
         return False
     try:
         if isinstance(compiled_code, str) and compiled_code != _read_diff_sql(None, path):
             return False  # Success cannot validate a replaced/orphaned file.
-        if results is not None:
-            if (raw.get("config") or {}).get("materialized") == "ephemeral":
-                # Ephemeral nodes never appear in execution results.
-                return bool(raw.get("compiled")) and isinstance(compiled_code, str)
-            return results.get(node_id) in ("success", "pass")
-        if isinstance(compiled_code, str):
-            return True
-        if invocation and isinstance(raw.get("raw_code"), str):
-            return False  # Modern parsed-only nodes lack compilation evidence.
+    except OSError:
+        return False
+    if results is not None:
+        if (raw.get("config") or {}).get("materialized") == "ephemeral":
+            # Ephemeral nodes never appear in execution results.
+            return bool(raw.get("compiled")) and isinstance(compiled_code, str)
+        return results.get(node_id) in ("success", "pass")
+    if isinstance(compiled_code, str):
+        return True
+    if invocation and isinstance(raw.get("raw_code"), str):
+        return False  # Modern parsed-only nodes lack compilation evidence.
+    return None
+
+
+def _compiled_input_is_current(node_id, raw, path, manifest_path, invocation, results):
+    """Use file age only as a fallback for current model and test inputs."""
+    evidence = _compiled_input_evidence(node_id, raw, path, invocation, results)
+    if evidence is not None:
+        return evidence
+    try:
         return path.stat().st_mtime + _STALE_TOLERANCE_SECONDS >= manifest_path.stat().st_mtime
     except OSError:
         return False
+
+
+def _mismatched_baseline_models(
+    manifest: dict,
+    model_id_index: dict,
+    compiled_paths: dict[str, Path],
+    results: dict | None = None,
+) -> list[str]:
+    """Find existing baseline SQL files contradicted by compilation evidence."""
+    invocation = (manifest.get("metadata") or {}).get("invocation_id")
+    stale = []
+    for node_id, node in model_id_index.items():
+        path = compiled_paths.get(node.name)
+        if path is None or not node_id.startswith("model."):
+            continue
+        raw = manifest["nodes"][node_id]
+        if (
+            raw.get("language") != "python"
+            and _compiled_input_evidence(node_id, raw, path, invocation, results) is False
+        ):
+            stale.append(node.name)
+    return sorted(stale)
 
 
 def _provenance_problems(
@@ -369,6 +402,8 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
 
 def _do_snapshot(args: argparse.Namespace) -> None:
     """Save current compiled state as baseline (compiled SQL + manifest)."""
+    from dbt_plan.diff import iter_model_sql
+    from dbt_plan.manifest import build_model_id_index
     from dbt_plan.snapshot_layout import LAYOUT_VERSION, SnapshotLayoutError, read_snapshot_layout
     from dbt_plan.snapshot_store import staged_snapshot
 
@@ -426,7 +461,7 @@ def _do_snapshot(args: argparse.Namespace) -> None:
             # New snapshots must be readable. Legacy missing/corrupt manifests
             # remain reviewable by check, but must not replace a valid baseline.
             try:
-                json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+                manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise ValueError(f"Cannot read compiled input manifest.json: {exc}") from exc
             (stage / "provenance.json").write_text(
@@ -441,7 +476,17 @@ def _do_snapshot(args: argparse.Namespace) -> None:
                 encoding="utf-8",
             )
             _, staged_model_dirs = _manifest_layout(stage)
-            read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            stale = _mismatched_baseline_models(
+                manifest,
+                build_model_id_index(manifest),
+                {f.stem: f for f in iter_model_sql(layout.root, layout.model_dirs)},
+                _compilation_results(manifest_src, manifest),
+            )
+            if stale:
+                raise ValueError(
+                    f"compiled SQL does not match the manifest for: {', '.join(stale)}"
+                )
     except ValueError as e:
         problem = e.problem if isinstance(e, SnapshotLayoutError) else str(e)
         print(
@@ -1505,6 +1550,15 @@ def _do_check(args: argparse.Namespace) -> int:
     base_model_names = {node.name for node in base_node_index.values()}
     current_paths = {f.stem: f for f in iter_model_sql(current_compiled, model_dirs)}
     base_paths = {f.stem: f for f in iter_model_sql(base_compiled, base_model_dirs)}
+    if base_manifest and (
+        stale := _mismatched_baseline_models(base_manifest, base_node_id_index, base_paths)
+    ):
+        print(
+            f"Error: Baseline compiled SQL does not match its manifest for: {', '.join(stale)}. "
+            "Run 'dbt compile' on the intended baseline revision and recreate the snapshot.",
+            file=sys.stderr,
+        )
+        return ERROR_EXIT_CODE
     already_changed = {d.model_name for d in model_diffs}
     metadata_fields = (
         "config",
@@ -2778,7 +2832,14 @@ def _do_run(args: argparse.Namespace) -> int:
     # 2. Say what the baseline is. Without `--against`, it is your last commit --
     # so a change you already committed is not in the comparison at all, and the
     # only way to notice used to be reading the source.
-    from dbt_plan.stash import CheckoutError, StashError, borrowed_head, clean_worktree, merge_base
+    from dbt_plan.stash import (
+        CheckoutError,
+        HeadRestoreError,
+        StashError,
+        borrowed_head,
+        clean_worktree,
+        merge_base,
+    )
 
     baseline_ref = None
     if against:
@@ -2835,6 +2896,9 @@ def _do_run(args: argparse.Namespace) -> int:
             _do_snapshot(argparse.Namespace(project_dir=str(project_dir), target_dir=target_dir))
         if stash.stashed and not stash.restore_failed:
             _log("Restored your changes.")
+    except HeadRestoreError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return ERROR_EXIT_CODE
     except CheckoutError as e:
         print(
             f"Error: could not check out the baseline: {e}\n"

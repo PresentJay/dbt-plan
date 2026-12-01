@@ -90,8 +90,10 @@ def _sole_source(select: exp.Select) -> exp.Table | exp.Subquery | None:
 
 
 def _output_select(tree: exp.Expression) -> exp.Select | None:
-    """Read set-operation names from the left branch, including parentheses."""
+    """Read positional set-operation names from the left branch."""
     while isinstance(tree, exp.Subquery | exp.SetOperation):
+        if isinstance(tree, exp.SetOperation) and tree.args.get("by_name"):
+            return None  # The output can include columns from the right branch.
         tree = tree.this
     return tree if isinstance(tree, exp.Select) else None
 
@@ -137,14 +139,43 @@ def _identifier_key(identifier: exp.Identifier, dialect: str) -> str:
     return _relation_key(exp.Table(this=identifier.copy()), dialect)
 
 
-def _cte_bodies(tree: exp.Expression, dialect: str) -> dict[str, exp.Expression]:
-    """Top-level CTEs only. Nested ones are out of scope and must not shadow."""
-    with_ = tree.args.get("with_") or tree.args.get("with")
-    if with_ is None:
-        return {}
-    return {
-        _identifier_key(cte.args["alias"].this, dialect): cte.this for cte in with_.expressions
-    }
+def _cte_bodies(select: exp.Select, dialect: str) -> dict[str, exp.Expression] | None:
+    """Find the output SELECT's WITH clause through parentheses and set operations."""
+    scope: exp.Expression | None = select
+    bodies: dict[str, exp.Expression] = {}
+    while scope is not None:
+        with_ = scope.args.get("with_") or scope.args.get("with")
+        if with_ is not None:
+            if bodies or with_.args.get("recursive"):
+                return None
+            bodies = {
+                _identifier_key(cte.args["alias"].this, dialect): cte.this
+                for cte in with_.expressions
+            }
+            unseen = set(bodies)
+            for name, body in bodies.items():
+                # A forward name can refer to a CTE or a physical relation, depending on dialect.
+                if any(
+                    isinstance(table.this, exp.Identifier)
+                    and not (table.db or table.catalog)
+                    and _identifier_key(table.this, dialect) in unseen
+                    for table in body.find_all(exp.Table)
+                ):
+                    return None
+                unseen.remove(name)
+        scope = scope.parent
+    return bodies
+
+
+def _projection_name(expr: exp.Expression, dialect: str) -> str | None:
+    # In DuckDB a projection can emit several columns even with one alias.
+    if dialect == "duckdb" and any(
+        isinstance(node, exp.Columns | exp.Explode | exp.Unnest)
+        for node in expr.walk(prune=lambda node: isinstance(node, exp.Query))
+    ):
+        return None
+    name = expr.alias or expr.output_name
+    return name.lower() if name else None
 
 
 def _projection_cast(expr: exp.Expression, dialect: str) -> str | None:
@@ -188,10 +219,10 @@ def _resolve_star_columns(
     columns: list[tuple[str, str | None]] = []
     for expr in select.expressions:
         if not _is_star(expr):
-            name = expr.alias or expr.output_name
+            name = _projection_name(expr, dialect)
             if not name:
                 return None
-            columns.append((name.lower(), _projection_cast(expr, dialect)))
+            columns.append((name, _projection_cast(expr, dialect)))
             continue
 
         # Resolve the named source in this SELECT scope before consulting CTEs:
@@ -341,23 +372,23 @@ def extract_column_details(
     select = _output_select(tree)
     if select is None or _has_sensitive_quoted_columns(tree, dialect):
         return ColumnExtraction([], True)
-    ctes = _cte_bodies(tree, dialect)
+    unknown = False
     if any(_is_star(e) for e in select.expressions):
-        resolved = _resolve_star_columns(select, ctes, frozenset(), dialect, table_columns)
-        if resolved:
-            return ColumnExtraction([name for name, _ in resolved])
-    names = []
-    # A failed CTE expansion must not disguise its unknown projections or star
-    # modifiers as a plain star eligible for manifest fallback.
-    unknown = (
-        any(
-            _star_is_modified(expr) if _is_star(expr) else not (expr.alias or expr.output_name)
-            for scope in tree.find_all(exp.Select)
-            for expr in scope.expressions
+        ctes = _cte_bodies(select, dialect)
+        if ctes is not None:
+            resolved = _resolve_star_columns(select, ctes, frozenset(), dialect, table_columns)
+            if resolved:
+                return ColumnExtraction([name for name, _ in resolved])
+        unknown = (
+            ctes is None
+            or any(op.args.get("by_name") for op in tree.find_all(exp.SetOperation))
+            or any(
+                _star_is_modified(expr) if _is_star(expr) else not _projection_name(expr, dialect)
+                for scope in tree.find_all(exp.Select)
+                for expr in scope.expressions
+            )
         )
-        if any(_is_star(e) for e in select.expressions)
-        else False
-    )
+    names = []
     plain_star = False
     for expr in select.expressions:
         if _is_star(expr):
@@ -366,9 +397,9 @@ def extract_column_details(
                 continue
             plain_star = True
             continue
-        name = expr.alias or expr.output_name
+        name = _projection_name(expr, dialect)
         if name:
-            names.append(name.lower())
+            names.append(name)
         else:
             unknown = True
     if plain_star and not unknown:
@@ -420,9 +451,10 @@ def extract_cast_types(
     if select is None or _has_sensitive_quoted_columns(tree, dialect):
         return None
 
-    resolved = _resolve_star_columns(
-        select, _cte_bodies(tree, dialect), frozenset(), dialect, table_columns
-    )
+    ctes = _cte_bodies(select, dialect) if any(_is_star(e) for e in select.expressions) else {}
+    if ctes is None:
+        return None
+    resolved = _resolve_star_columns(select, ctes, frozenset(), dialect, table_columns)
     if resolved is None:
         return None
     return {name: cast for name, cast in resolved if cast}
