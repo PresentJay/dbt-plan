@@ -145,6 +145,17 @@ def test_unknown_operation_and_risk_never_default_to_safe():
     assert {f.raw_risk for f in facts} == {"safe", "future_risk"}
 
 
+def test_an_unfamiliar_operation_keeps_the_unknown_fallback():
+    pred = replace(prediction(), operations=[DDLOperation("FUTURE")])
+    fact = next(
+        f
+        for f in findings_from_predictions([pred], manifest(("model.p.orders", node())))
+        if f.rule_code.startswith("ddl.")
+    )
+    assert fact.rule_code == "ddl.unknown_operation"
+    assert "unknown_rule" in fact.uncertainty
+
+
 def test_equivalent_iteration_order_has_identical_serialization():
     entries = [("model.p.orders", node()), ("model.p.books", node("books"))]
     preds = [prediction(), prediction("books")]

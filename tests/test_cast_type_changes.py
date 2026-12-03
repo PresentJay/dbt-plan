@@ -137,6 +137,21 @@ class TestVerdict:
 
         return run
 
+    def test_a_changed_cast_has_a_canonical_rule_code(self, check):
+        """The supported warning carries its own rule code, not the fallback."""
+        code, payload = check(
+            "SELECT id, CAST(amount AS VARCHAR) AS amount_v FROM t",
+            "SELECT id, CAST(amount AS DECIMAL(10,2)) AS amount_v FROM t",
+        )
+        finding = next(f for f in payload["findings"] if "TYPE CHANGED" in f["message"])
+        assert finding["rule_code"] == "ddl.type_changed"
+        assert finding["severity"] == "warning"
+        assert "TYPE CHANGED:" in finding["message"]
+        assert finding["evidence"]["state"] == "exact"
+        assert finding["evidence"]["reason_code"] == "column_diff_checked"
+        assert "unknown_rule" not in finding["uncertainty"]
+        assert code == 2
+
     def test_a_changed_cast_is_not_safe(self, check):
         code, payload = check(
             "SELECT id, CAST(amount AS VARCHAR) AS amount_v FROM t",
