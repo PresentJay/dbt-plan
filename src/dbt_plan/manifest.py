@@ -9,6 +9,7 @@ import io
 import json
 import re
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -663,38 +664,28 @@ def find_node_by_name(name: str, manifest: dict) -> ModelNode | None:
     return None
 
 
+def reachable_nodes(node_ids: Iterable[str], graph: dict[str, list[str]]) -> set[str]:
+    """Walk once from all roots, returning the roots and every reachable node."""
+    visited = set(node_ids)
+    queue = deque(visited)
+    while queue:
+        current = queue.popleft()
+        for child in graph.get(current) or []:
+            if child not in visited:
+                visited.add(child)
+                queue.append(child)
+    return visited
+
+
 def find_downstream(
     node_id: str,
     child_map: dict[str, list[str]],
     models_only: bool = True,
 ) -> list[str]:
-    """Find all recursive downstream dependents of a node.
-
-    Uses BFS with visited set for cycle protection.
-    Filters out test/source nodes when models_only=True.
-
-    Returns:
-        Sorted list of downstream node_ids (excluding starting node).
-    """
-    visited = {node_id}
-    queue: deque[str] = deque()
-    result: list[str] = []
-
-    for child in child_map.get(node_id) or []:
-        if child not in visited:
-            visited.add(child)
-            queue.append(child)
-
-    while queue:
-        current = queue.popleft()
-        if not models_only or current.startswith("model."):
-            result.append(current)
-        for child in child_map.get(current) or []:
-            if child not in visited:
-                visited.add(child)
-                queue.append(child)
-
-    return sorted(result)
+    """Find sorted downstream dependents, excluding the starting node."""
+    reachable = reachable_nodes([node_id], child_map)
+    reachable.remove(node_id)
+    return sorted(nid for nid in reachable if not models_only or nid.startswith("model."))
 
 
 def find_downstream_batch(

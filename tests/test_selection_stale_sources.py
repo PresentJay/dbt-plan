@@ -1,6 +1,7 @@
 """Selection must not let unrelated paths exhaust the freshness warning limit."""
 
 import copy
+import json
 import os
 
 import pytest
@@ -43,3 +44,40 @@ def test_unrelated_sources_cannot_hide_shared_changes(
     code, report = check(tmp_path, capsys, select="orders")
     assert code == (2 if shared_path else 0), report
     assert report["stale_sources"] == ([shared_path] if shared_path else [])
+
+
+@pytest.mark.parametrize("refresh_rates", [False, True])
+def test_selection_checks_other_inputs_to_downstream_models(tmp_path, capsys, refresh_rates):
+    query = "select 1 as id"
+    manifest = project(tmp_path, before=query, after=query)
+    orders = manifest["nodes"]["model.bookshop.orders"]
+    orders.update(compiled=True, compiled_code=query)
+    for name in ("combined", "rates", "unrelated"):
+        node = copy.deepcopy(orders)
+        node.update(name=name, original_file_path=f"models/{name}.sql")
+        manifest["nodes"][f"model.bookshop.{name}"] = node
+        for directory in (".dbt-plan/base/compiled/models", "target/compiled/bookshop/models"):
+            (tmp_path / directory / f"{name}.sql").write_text(query)
+    manifest["child_map"] = {
+        "model.bookshop.orders": ["model.bookshop.combined"],
+        "model.bookshop.rates": ["model.bookshop.combined", "model.bookshop.unrelated"],
+    }
+    save(tmp_path, manifest, base=True)
+    manifest["metadata"]["invocation_id"] = "current-compile"
+    save(tmp_path, manifest)
+    refreshed = ["orders", "combined"] + (["rates"] if refresh_rates else [])
+    (tmp_path / "target/run_results.json").write_text(
+        json.dumps(
+            {
+                "metadata": {"invocation_id": "current-compile"},
+                "results": [
+                    {"unique_id": f"model.bookshop.{name}", "status": "success"}
+                    for name in refreshed
+                ],
+            }
+        )
+    )
+    code, report = check(tmp_path, capsys, "orders")
+    assert code == (0 if refresh_rates else 2)
+    assert report["stale_sources"] == ([] if refresh_rates else ["models/rates.sql"])
+    assert report["models"] == []

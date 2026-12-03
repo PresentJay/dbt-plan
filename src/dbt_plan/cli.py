@@ -1281,64 +1281,76 @@ def _make_table_resolver(
     return _TableResolver(resolve, read_model)
 
 
+def _parent_graph(child_map: dict[str, list[str]]) -> dict[str, list[str]]:
+    parents: dict[str, list[str]] = {}
+    for parent, children in child_map.items():
+        for child in children:
+            parents.setdefault(child, []).append(parent)
+    return parents
+
+
 def _expand_selection(
-    select_models: str, child_map: dict[str, list[str]], node_index: dict
+    select_models: str,
+    child_map: dict[str, list[str]],
+    node_ids: dict,
+    *,
+    base_child_map: dict[str, list[str]] | None = None,
+    base_node_ids: dict | None = None,
 ) -> tuple[set[str], list[str]]:
-    """Expand `--select` terms into the set of model names to check.
-
-    Supports the three graph operators dbt-plan already holds the graph for:
-
-        fct_orders     that model
-        fct_orders+    it and everything downstream
-        +fct_orders    it and everything upstream
-        +fct_orders+   both
-
-    `fct_orders+` is the one that earns its keep locally: "this model and what it
-    breaks" is the question the report answers anyway.
-
-    Commas union terms. Depth limits, @, selector methods, globs and empty
-    terms are unsupported; the caller rejects the entire selection. Unknown
-    names are retained so the caller can distinguish them from known unchanged
-    models. Version aliases and graph node IDs resolve to actual compiled names;
-    an unversioned family name does not implicitly select all its versions.
-    """
+    """Resolve each term and optional graph operators to compiled file names."""
     import re
 
-    from dbt_plan.manifest import find_downstream
+    from dbt_plan.manifest import model_key, reachable_nodes
 
-    names_by_id = {node.node_id: node.name for node in node_index.values()}
+    def aliases(nodes: dict) -> dict[str, set[str]]:
+        by_name: dict[str, set[str]] = {}
+        for nid, node in nodes.items():
+            by_name.setdefault(node.name, set()).add(nid)
+            by_name.setdefault(model_key(nid), set()).add(nid)
+        return by_name
+
+    def walk(anchors, nodes, children, parents, term):
+        reached = set(anchors)
+        if term.startswith("+"):
+            reached.update(reachable_nodes(anchors, parents))
+        if term.endswith("+"):
+            reached.update(reachable_nodes(anchors, children))
+        return {
+            nodes[nid].name
+            for nid in reached
+            if nid in nodes and (nid in anchors or nid.startswith("model."))
+        }
+
+    base_child_map = base_child_map or {}
+    base_node_ids = base_node_ids or {}
+    current_aliases = aliases(node_ids)
+    base_aliases = aliases(base_node_ids)
+    current_stems = {node.name for node in node_ids.values()}
+    terms = [term.strip() for term in select_models.split(",")]
+    upstream = any(term.startswith("+") for term in terms)
+    parents = _parent_graph(child_map) if upstream else {}
+    base_parents = _parent_graph(base_child_map) if upstream else {}
+
     selected: set[str] = set()
     unsupported: list[str] = []
-    parent_map: dict[str, list[str]] | None = None
-
-    for raw in (term.strip() for term in select_models.split(",")):
+    for raw in terms:
         if not re.fullmatch(r"\+?[\w-]+\+?", raw):
             unsupported.append(raw or "<empty>")
             continue
-        want_upstream = raw.startswith("+")
-        want_downstream = raw.endswith("+")
         name = raw.strip("+")
-        node = node_index.get(name)
-        selected.add(node.name if node is not None else name)
-        if node is None or not (want_upstream or want_downstream):
+        roots = current_aliases.get(name, set())
+        base_roots = base_aliases.get(name, set())
+        if not roots and not base_roots:
+            selected.add(name)  # The caller reports unknown names together.
             continue
-        if want_downstream:
-            selected.update(
-                names_by_id[nid]
-                for nid in find_downstream(node.node_id, child_map)
-                if nid in names_by_id
-            )
-        if want_upstream:
-            if parent_map is None:
-                parent_map = {}
-                for parent, children in child_map.items():
-                    for child in children:
-                        parent_map.setdefault(child, []).append(parent)
-            selected.update(
-                names_by_id[nid]
-                for nid in find_downstream(node.node_id, parent_map)
-                if nid in names_by_id
-            )
+
+        # A stable ID can carry a different file name in the other revision.
+        roots = roots | (base_roots & node_ids.keys())
+        base_roots = base_roots | (roots & base_node_ids.keys())
+        selected.update(walk(roots, node_ids, child_map, parents, raw))
+        historical = walk(base_roots, base_node_ids, base_child_map, base_parents, raw)
+        # Old edges find removals while the current graph supplies live neighbors.
+        selected.update(historical - current_stems if roots else historical)
     return selected, unsupported
 
 
@@ -1368,10 +1380,10 @@ def _do_check(args: argparse.Namespace) -> int:
         build_model_id_index,
         build_node_index,
         build_unit_test_index,
-        find_downstream,
         find_downstream_batch,
         load_manifest,
         model_key,
+        reachable_nodes,
     )
     from dbt_plan.predictor import (
         DDLOperation,
@@ -1516,12 +1528,10 @@ def _do_check(args: argparse.Namespace) -> int:
     )
     _log(f"Dialect: {dialect}")
 
-    child_map = manifest.get("child_map") or {}
-    if base_manifest:
-        # Merge base child_map for removed models
-        for k, v in (base_manifest.get("child_map") or {}).items():
-            if k not in child_map:
-                child_map[k] = v
+    current_child_map = manifest.get("child_map") or {}
+    base_child_map = (base_manifest or {}).get("child_map") or {}
+    # Cascade uses baseline children for models no longer in the current graph.
+    child_map = {**base_child_map, **current_child_map}
 
     # Build O(1) lookup indexes instead of O(N) scan per model
     node_index = build_node_index(manifest)
@@ -1627,7 +1637,11 @@ def _do_check(args: argparse.Namespace) -> int:
     relevant_names = model_names | base_model_names
     if select_models is not None:
         select_set, unsupported = _expand_selection(
-            select_models, child_map, {**base_node_index, **node_index}
+            select_models,
+            current_child_map,
+            node_id_index,
+            base_child_map=base_child_map,
+            base_node_ids=base_node_id_index,
         )
         if not select_set and not unsupported:
             unsupported = [select_models]
@@ -1647,20 +1661,17 @@ def _do_check(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return ERROR_EXIT_CODE
-        relevant_names = set(select_set)
-        parent_map: dict[str, list[str]] = {}
-        for parent, children in child_map.items():
-            for child in children:
-                parent_map.setdefault(child, []).append(parent)
-        for name in select_set:
-            selected_node = node_index.get(name) or base_node_index.get(name)
-            if selected_node:
-                for graph in (child_map, parent_map):
-                    relevant_names.update(
-                        (node_id_index.get(nid) or base_node_id_index.get(nid)).name
-                        for nid in find_downstream(selected_node.node_id, graph)
-                        if node_id_index.get(nid) or base_node_id_index.get(nid)
-                    )
+        models_by_id = tuple(base_node_id_index.values()) + tuple(node_id_index.values())
+        selected_ids = {node.node_id for node in models_by_id if node.name in select_set}
+        consumers = reachable_nodes(selected_ids, child_map)
+        # A consumer can depend on another model's SQL as well as the selected change.
+        inputs = reachable_nodes(
+            selected_ids | {nid for nid in consumers if nid.startswith("model.")},
+            _parent_graph(child_map),
+        )
+        relevant_names = select_set | {
+            node.name for node in models_by_id if node.node_id in inputs
+        }
         before_select = len(model_diffs)
         model_diffs = [d for d in model_diffs if d.model_name in select_set]
         _log(f"Selected {len(model_diffs)} of {before_select} changed model(s)")
@@ -3098,9 +3109,9 @@ def _main() -> None:
     check.add_argument(
         "-s",
         "--select",
-        default=None,
+        action="append",
         help=(
-            "Union of comma-separated model names; optional '+' includes upstream "
+            "Union of comma-separated or repeated model selections; optional '+' includes upstream "
             "and/or downstream. Use explicit version names (fct_orders_v2). "
             "Unsupported syntax and unknown names exit 3."
         ),
@@ -3221,9 +3232,9 @@ def _main() -> None:
     run_cmd.add_argument(
         "-s",
         "--select",
-        default=None,
+        action="append",
         help=(
-            "Union of comma-separated model names; optional '+' includes upstream "
+            "Union of comma-separated or repeated model selections; optional '+' includes upstream "
             "and/or downstream. Use explicit version names (fct_orders_v2). "
             "Unsupported syntax and unknown names exit 3."
         ),
@@ -3264,6 +3275,8 @@ def _main() -> None:
     )
 
     args = parser.parse_args()
+    if getattr(args, "select", None) is not None:
+        args.select = ",".join(args.select)
 
     if args.command is None:
         parser.print_help()

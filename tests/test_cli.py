@@ -688,6 +688,123 @@ class TestSelectFilter:
         model_names = sorted(m["model_name"] for m in data["models"])
         assert model_names == ["m1", "m3"]
 
+    @pytest.mark.parametrize(("first", "expected"), [("orders", 1), ("", 3)])
+    def test_repeated_select_keeps_the_first_term(self, tmp_path, capsys, first, expected):
+        manifest = {
+            "nodes": {
+                "model.p.orders": {
+                    "name": "orders",
+                    "config": {
+                        "materialized": "incremental",
+                        "on_schema_change": "sync_all_columns",
+                    },
+                },
+                "model.p.catalog": {"name": "catalog", "config": {}},
+            },
+            "child_map": {},
+        }
+        project_dir = _make_project(
+            tmp_path,
+            models_sql={"orders": "select 1 as id", "catalog": "select 1 as id"},
+            base_sql={"orders": "select 1 as id, 2 as amount", "catalog": "select 1 as id"},
+            manifest=manifest,
+            base_manifest=manifest,
+        )
+        argv = [
+            "dbt-plan",
+            "check",
+            "--project-dir",
+            str(project_dir),
+            "--format",
+            "json",
+            "-s",
+            first,
+            "--select",
+            "catalog",
+        ]
+        with patch("sys.argv", argv), pytest.raises(SystemExit) as exc_info:
+            main()
+        output = capsys.readouterr()
+        assert exc_info.value.code == expected
+        if first:
+            assert [m["model_name"] for m in json.loads(output.out)["models"]] == ["orders"]
+        else:
+            assert output.out == ""
+            assert "<empty>" in output.err
+
+    @pytest.mark.parametrize(
+        ("selector", "expected"),
+        [("anchor+", {"retired", "retired_leaf"}), ("+sink", {"retired", "retired_root", "sink"})],
+    )
+    def test_graph_selection_keeps_removed_models(self, tmp_path, capsys, selector, expected):
+        active = ("anchor", "bridge", "sink")
+        removed = ("retired", "retired_leaf", "retired_root", "independent")
+        nodes = {f"model.p.{name}": {"name": name, "config": {}} for name in active + removed}
+        base_graph = {
+            "model.p.anchor": ["model.p.retired"],
+            "model.p.retired": ["model.p.retired_leaf", "model.p.bridge"],
+            "model.p.retired_root": ["model.p.bridge"],
+            "model.p.bridge": ["model.p.sink"],
+        }
+        # The surviving bridge is now upstream of neither anchor nor sink.
+        manifest = {
+            "nodes": {f"model.p.{name}": nodes[f"model.p.{name}"] for name in active},
+            "child_map": {f"model.p.{name}": [] for name in active},
+        }
+        project_dir = _make_project(
+            tmp_path,
+            models_sql={name: "select 1 as id" for name in active},
+            base_sql={
+                name: "select 2 as id" if name in {"bridge", "sink"} else "select 1 as id"
+                for name in active + removed
+            },
+            manifest=manifest,
+            base_manifest={"nodes": nodes, "child_map": base_graph},
+        )
+        args = _make_check_args(project_dir, fmt="json", select=selector)
+        code = _do_check(args)
+        output = json.loads(capsys.readouterr().out)
+        assert code == 1, output["models"]
+        assert {row["model_name"] for row in output["models"]} == expected
+
+    @pytest.mark.parametrize("rename", [False, True])
+    def test_version_selector_includes_all_matching_compiled_stems(self, tmp_path, capsys, rename):
+        versioned_id = "model.p.orders.v2"
+        versioned = {
+            "name": "orders",
+            "path": "orders_current.sql",
+            "version": 2,
+            "config": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+        }
+        ordinary = {"name": "orders_v2", "path": "orders_v2.sql", "config": {}}
+        manifest = {
+            "nodes": {versioned_id: versioned, "model.p.orders_v2": ordinary},
+            "child_map": {},
+        }
+        previous_stem = "orders_before" if rename else "orders_current"
+        base_manifest = {
+            **manifest,
+            "nodes": {
+                **manifest["nodes"],
+                versioned_id: {**versioned, "path": f"{previous_stem}.sql"},
+            },
+        }
+        project_dir = _make_project(
+            tmp_path,
+            models_sql={"orders_current": "select 1 as id", "orders_v2": "select 2 as id"},
+            base_sql={previous_stem: "select 1 as id, 2 as amount", "orders_v2": "select 1 as id"},
+            manifest=manifest,
+            base_manifest=base_manifest,
+        )
+        code = _do_check(_make_check_args(project_dir, fmt="json", select="orders_v2"))
+        output = json.loads(capsys.readouterr().out)
+        assert code == 1, output["models"]
+        assert {row["model_name"] for row in output["models"]} == {
+            "orders_current",
+            "orders_v2",
+            previous_stem,
+        }
+
     def test_select_no_match_is_an_error(self, tmp_path, capsys):
         """An unknown model is not evidence that nothing changed."""
         manifest = {
