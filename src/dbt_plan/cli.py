@@ -1955,7 +1955,9 @@ def _do_check(args: argparse.Namespace) -> int:
         )
         path = diff.current_path or diff.base_path
         column_evidence[diff.model_name] = Evidence(
-            "manifest" if used_manifest_columns else "compiled_sql",
+            # A Python model has no compiled SQL file; the manifest's raw_code
+            # is the only thing that established the change.
+            "manifest" if used_manifest_columns or is_python else "compiled_sql",
             "unknown" if unresolved else "conservative" if used_manifest_columns else "exact",
             "partial_unknown"
             if partial_unknown
