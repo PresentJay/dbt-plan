@@ -1289,6 +1289,14 @@ def _parent_graph(child_map: dict[str, list[str]]) -> dict[str, list[str]]:
     return parents
 
 
+def _report_unsupported_selection(unsupported: list[str]) -> None:
+    print(
+        f"Error: --select does not support {', '.join(unsupported)}. "
+        "Use comma-separated model names with one optional '+' at either end.",
+        file=sys.stderr,
+    )
+
+
 def _expand_selection(
     select_models: str,
     child_map: dict[str, list[str]],
@@ -1646,11 +1654,7 @@ def _do_check(args: argparse.Namespace) -> int:
         if not select_set and not unsupported:
             unsupported = [select_models]
         if unsupported:
-            print(
-                f"Error: --select does not support {', '.join(unsupported)}. "
-                "Use comma-separated model names with one optional '+' at either end.",
-                file=sys.stderr,
-            )
+            _report_unsupported_selection(unsupported)
             return ERROR_EXIT_CODE
         unknown = sorted(select_set - (model_names | base_model_names))
         if unknown:
@@ -2834,6 +2838,14 @@ def _do_run(args: argparse.Namespace) -> int:
     select = getattr(args, "select", None)
     acknowledge = getattr(args, "acknowledge", None)
     against = getattr(args, "against", None)
+
+    if select is not None:
+        # Validate syntax before running subprocesses or replacing the baseline.
+        # Checks against compiled model names still happen in _do_check.
+        _, unsupported = _expand_selection(select, {}, {})
+        if unsupported:
+            _report_unsupported_selection(unsupported)
+            return ERROR_EXIT_CODE
 
     # Resolve compile command: CLI flag > config (env + file)
     config = Config.load(project_dir, fail_on=getattr(args, "fail_on", None))
