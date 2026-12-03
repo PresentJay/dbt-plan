@@ -199,7 +199,10 @@ def test_run_passes_resolved_policy_to_real_check(tmp_path, monkeypatch, source,
         == expected
     )
     assert check.call_args.args[0].fail_on == policy
-    assert process.call_count == 5  # version, git status, HEAD, baseline/current compile
+    compile_calls = [
+        call.args[0] for call in process.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+    ]
+    assert compile_calls == [["dbt", "compile"]] * 2
 
 
 @pytest.mark.parametrize("failed_compile", [1, 2])

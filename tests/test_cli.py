@@ -1357,10 +1357,14 @@ class TestRun:
         def run_command(command, **kwargs):
             if command == ["dbt", "--version"]:
                 return subprocess.CompletedProcess(command, returncode=0)
-            if command == ["git", "status", "--porcelain"]:
+            if command[:3] == ["git", "status", "--porcelain"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="")
             if command == ["git", "rev-parse", "--short", "HEAD"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="abc123\n")
+            if command == ["git", "rev-parse", "--absolute-git-dir"]:
+                return subprocess.CompletedProcess(
+                    command, returncode=0, stdout=f"{tmp_path / '.git'}\n"
+                )
             if command == ["dbt", "compile"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
             raise AssertionError(f"Unexpected subprocess command: {command}")
@@ -1436,7 +1440,7 @@ class TestRunGitHandling:
         def run_command(command, **kwargs):
             if command == ["dbt", "--version"]:
                 return subprocess.CompletedProcess(command, returncode=0)
-            if command == ["git", "status", "--porcelain"]:
+            if command[:3] == ["git", "status", "--porcelain"]:
                 raise FileNotFoundError
             raise AssertionError(f"Unexpected subprocess command: {command}")
 
