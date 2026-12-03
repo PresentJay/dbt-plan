@@ -10,6 +10,8 @@ import argparse
 import shlex
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from dbt_plan.cli import _do_run
 
 # ---------------------------------------------------------------------------
@@ -372,21 +374,30 @@ class TestGitStashSafety:
 
 
 # ===========================================================================
-# 4. Compile failure handling — stderr propagation
+# 4. Compile failure handling — diagnostic propagation
 # ===========================================================================
 
 
 class TestCompileFailureHandling:
-    """Verify that compile failures report stderr and handle stash correctly."""
+    """Verify compile diagnostics stay on stderr, leaving JSON stdout empty."""
 
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [
+            ("Missing model", ""),
+            ("", "Compile error"),
+            ("Missing model", "Compile error"),
+            ("", ""),
+        ],
+    )
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
-    def test_baseline_compile_stderr_propagated(
-        self, mock_config_load, mock_run, tmp_path, capsys
+    def test_baseline_compile_diagnostics_propagated(
+        self, mock_config_load, mock_run, tmp_path, capsys, stdout, stderr
     ):
-        """When baseline compile fails, stderr should appear in error message."""
+        """Report both child streams when baseline compilation fails."""
         mock_config_load.return_value = _mock_config("dbt compile")
-        args = _make_run_args(str(tmp_path), compile_command="dbt compile")
+        args = _make_run_args(str(tmp_path), compile_command="dbt compile", format="json")
 
         def side_effect(cmd, **kw):
             result = MagicMock()
@@ -400,7 +411,8 @@ class TestCompileFailureHandling:
                 result.stdout = ""  # no changes, skip stash
             elif cmd == ["dbt", "compile"]:
                 result.returncode = 1
-                result.stderr = "Database connection timeout after 30s"
+                result.stdout = stdout
+                result.stderr = stderr
             return result
 
         mock_run.side_effect = side_effect
@@ -409,18 +421,38 @@ class TestCompileFailureHandling:
         assert exit_code == 3
 
         captured = capsys.readouterr()
-        assert "Database connection timeout after 30s" in captured.err
+        assert "compile failed for baseline:" in captured.err
+        assert stdout in captured.err
+        assert stderr in captured.err
+        assert captured.out == ""
 
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [
+            ("Missing model", ""),
+            ("", "Compile error"),
+            ("Missing model", "Compile error"),
+            ("", ""),
+        ],
+    )
     @patch("dbt_plan.cli._do_snapshot")
     @patch("dbt_plan.cli._do_check")
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
-    def test_current_compile_stderr_propagated(
-        self, mock_config_load, mock_run, mock_check, mock_snapshot, tmp_path, capsys
+    def test_current_compile_diagnostics_propagated(
+        self,
+        mock_config_load,
+        mock_run,
+        mock_check,
+        mock_snapshot,
+        tmp_path,
+        capsys,
+        stdout,
+        stderr,
     ):
-        """When current (post-stash-pop) compile fails, stderr should appear."""
+        """Report both child streams when current compilation fails."""
         mock_config_load.return_value = _mock_config("dbt compile")
-        args = _make_run_args(str(tmp_path), compile_command="dbt compile")
+        args = _make_run_args(str(tmp_path), compile_command="dbt compile", format="json")
 
         compile_call = 0
 
@@ -443,7 +475,8 @@ class TestCompileFailureHandling:
                 else:
                     # current compile fails
                     result.returncode = 1
-                    result.stderr = "Syntax error in model_x.sql line 42"
+                    result.stdout = stdout
+                    result.stderr = stderr
             return result
 
         mock_run.side_effect = side_effect
@@ -452,7 +485,11 @@ class TestCompileFailureHandling:
         assert exit_code == 3
 
         captured = capsys.readouterr()
-        assert "Syntax error in model_x.sql line 42" in captured.err
+        assert "compile failed for current:" in captured.err
+        assert stdout in captured.err
+        assert stderr in captured.err
+        assert captured.out == ""
+        mock_check.assert_not_called()
 
 
 # ===========================================================================
@@ -518,6 +555,7 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "unknown arg: |"
 
         # `run` reads the short HEAD between status and compile, to say which
@@ -547,6 +585,7 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "unknown arg: >"
 
         head = MagicMock()
@@ -573,6 +612,7 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "unknown arg"
 
         head = MagicMock()
@@ -606,6 +646,7 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "error"
 
         head = MagicMock()
