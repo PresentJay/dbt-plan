@@ -70,6 +70,37 @@ def _make_snapshot_args(project_dir, target_dir="target"):
     )
 
 
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [("check", "Could not read configuration"), ("init", "Config already exists")],
+)
+def test_dangling_project_config_link_is_an_error(tmp_path, capsys, command, message):
+    manifest = {"nodes": {"model.p.orders": {"name": "orders", "config": {}}}}
+    sql = {"orders": "select 1 as id"}
+    project = _make_project(
+        tmp_path, models_sql=sql, base_sql=sql, manifest=manifest, base_manifest=manifest
+    )
+    destination = tmp_path / "shared settings.yml"
+    link = project / ".dbt-plan.yml"
+    try:
+        link.symlink_to(destination)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symbolic links unavailable: {exc}")
+
+    with (
+        patch("sys.argv", ["dbt-plan", command, "--project-dir", str(project)]),
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+
+    output = capsys.readouterr()
+    assert error.value.code == 3
+    assert output.out == "" and message in output.err
+    assert str(link) in output.err
+    assert link.is_symlink() and not destination.exists()
+    assert not (project / ".gitignore").exists()
+
+
 class TestSnapshotPathValidation:
     def test_snapshot_rejects_base_dir_escaping_project(self, tmp_path, capsys):
         """Snapshot aborts if base_dir resolves outside project directory."""

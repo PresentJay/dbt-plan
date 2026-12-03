@@ -51,16 +51,17 @@ ignore_models:
   - "demo_customers"
 ```
 
-All three forms produce the same two-name list. Quoted items are unquoted the
-same way scalar values are (`"demo_customers"` becomes `demo_customers`). This
-is a syntax guide only: the safety behavior of ignore/acknowledgement policies
-is unchanged and the same matching rules as before apply.
+All three forms produce the same two-name list. Commas inside quotes belong to
+the item. Use the same indentation for each block-list item, with whitespace
+after the dash.
 
 ## Reading it back
 
 `Config.load` applies the file, then overlays `DBT_PLAN_*` environment
-variables. With the environment cleared, the example above is reproduced like
-this:
+variables. An explicitly empty `DBT_PLAN_IGNORE_MODELS` or
+`DBT_PLAN_ACKNOWLEDGE` clears the corresponding file list. An empty
+`--acknowledge ''` also clears a list inherited from the file or environment.
+With the environment cleared, reproduce the example above as follows.
 
 ```python
 import tempfile
@@ -108,7 +109,11 @@ line before assuming the config took effect.
 
 ## What is not supported
 
-Nested mappings, YAML anchors and aliases, block scalar syntax (`|`, `>`),
+Only top-level keys apply. Duplicate `fail_on`, `warning_exit_code`,
+`ignore_models`, or `acknowledge_models` keys cause exit 3 and name both lines
+so a file can express one policy per key.
+
+Nested mappings and lists, YAML anchors and aliases, block scalar syntax (`|`, `>`),
 general YAML escaping inside values, and quoted keys are **not** part of the
 supported contract. Notably, not all unsupported input is rejected cleanly:
 unrecognized keys and malformed values are warned about and ignored, so do not

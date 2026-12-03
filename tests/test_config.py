@@ -66,6 +66,62 @@ class TestConfigFile:
         assert config.ignore_models == ["staging_a", "staging_b"]
         assert config.acknowledge_models == ["accepted_model"]
 
+    def test_inline_lists_keep_quoted_commas_and_comments(self, tmp_path):
+        (tmp_path / ".dbt-plan.yml").write_text(
+            'ignore_models: ["archive # note,orders,cache"] # one name\n'
+            "acknowledge_models: 'orders', \"next\" # two items\n",
+            encoding="utf-8",
+        )
+        config = Config.load(tmp_path)
+        assert config.ignore_models == ["archive # note,orders,cache"]
+        assert config.acknowledge_models == ["orders", "next"]
+
+    @pytest.mark.parametrize("value", ["[[stage, orders, cache]]", "[{stage, orders, cache}]"])
+    def test_inline_lists_refuse_nested_collections(self, tmp_path, capsys, value):
+        (tmp_path / ".dbt-plan.yml").write_text(f"ignore_models: {value}\n", encoding="utf-8")
+        assert Config.load(tmp_path).ignore_models == []
+        assert ":1: warning: cannot understand ignore_models" in capsys.readouterr().err
+
+    def test_nested_policy_does_not_become_a_top_level_key(self, tmp_path, capsys):
+        (tmp_path / ".dbt-plan.yml").write_text(
+            "# Indented file\n"
+            "    format: json\n"
+            "    ignore_models:\n"
+            "      - catalog\n"
+            "    policy:\n"
+            "      fail_on: never\n",
+            encoding="utf-8",
+        )
+        config = Config.load(tmp_path)
+        assert config.format == "json" and config.ignore_models == ["catalog"]
+        assert config.fail_on is None
+        assert ":6: warning:" in capsys.readouterr().err
+
+    def test_malformed_block_list_items_do_not_enable_a_waiver(self, tmp_path, capsys):
+        (tmp_path / ".dbt-plan.yml").write_text(
+            "ignore_models:\n  -orders\n  - 'catalog'\n    - customers\n",
+            encoding="utf-8",
+        )
+        assert Config.load(tmp_path).ignore_models == ["catalog"]
+        warning = capsys.readouterr().err
+        assert ":2: warning:" in warning and ":4: warning:" in warning
+
+    @pytest.mark.parametrize(
+        ("setting", "first", "second"),
+        [
+            ("fail_on", "warning", "never"),
+            ("warning_exit_code", "2", "0"),
+            ("ignore_models", "[]", "[orders]"),
+            ("acknowledge_models", "[]", "[orders]"),
+        ],
+    )
+    def test_duplicate_policy_key_is_an_error(self, tmp_path, setting, first, second):
+        (tmp_path / ".dbt-plan.yml").write_text(
+            f"{setting}: {first}\n# policy\n{setting}: {second}\n", encoding="utf-8"
+        )
+        with pytest.raises(ConfigError, match=rf"\.dbt-plan\.yml:3:.*{setting}.*line 1"):
+            Config.load(tmp_path)
+
     def test_malformed_setting_warns_with_line_number(self, tmp_path, capsys):
         (tmp_path / ".dbt-plan.yml").write_text("format: xml\n")
         config = Config.load(tmp_path)
@@ -165,6 +221,11 @@ class TestEnvVars:
         monkeypatch.setenv("DBT_PLAN_IGNORE_MODELS", "model_a, model_b")
         config = Config.load(tmp_path)
         assert config.ignore_models == ["model_a", "model_b"]
+
+    def test_empty_environment_ignore_list_replaces_file_list(self, tmp_path, monkeypatch):
+        (tmp_path / ".dbt-plan.yml").write_text("ignore_models: [catalog]\n", encoding="utf-8")
+        monkeypatch.setenv("DBT_PLAN_IGNORE_MODELS", "")
+        assert Config.load(tmp_path).ignore_models == []
 
     def test_env_warning_exit_code(self, tmp_path, monkeypatch):
         """DBT_PLAN_WARNING_EXIT_CODE overrides config."""
