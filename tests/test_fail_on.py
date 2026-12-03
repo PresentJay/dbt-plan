@@ -174,13 +174,34 @@ def test_snapshot_rejects_policy_flag(tmp_path):
     assert "unrecognized arguments" in proc.stderr
 
 
+def test_empty_cli_acks_clear_inherited_waivers(tmp_path):
+    project = project_with_risk(tmp_path, "destructive")
+    (project / ".dbt-plan.yml").write_text("acknowledge_models: [orders]\n", encoding="utf-8")
+    proc = invoke(
+        project,
+        "check",
+        "--format",
+        "json",
+        "--acknowledge",
+        "",
+        env={**os.environ, "DBT_PLAN_ACKNOWLEDGE": "orders"},
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    (order,) = json.loads(proc.stdout)["models"]
+    assert not order["acknowledged"]
+
+
 @pytest.mark.parametrize("source", ["file", "env", "cli"])
 @pytest.mark.parametrize("policy,expected", [("warning", 2), ("destructive", 0), ("never", 0)])
-def test_run_passes_resolved_policy_to_real_check(tmp_path, monkeypatch, source, policy, expected):
+def test_run_passes_resolved_policy_to_real_check(
+    tmp_path, monkeypatch, capsys, source, policy, expected
+):
     project = project_with_risk(tmp_path, "warning")
     # Invalid lower layers must be overridden before run starts any subprocess.
     file_value = policy if source == "file" else "invalid"
-    (project / ".dbt-plan.yml").write_text(f"fail_on: {file_value}\nwarning_exit_code: 0\n")
+    (project / ".dbt-plan.yml").write_text(
+        f"fail_on: {file_value}\nwarning_exit_code: 0\nformat: json\n"
+    )
     if source != "file":
         monkeypatch.setenv("DBT_PLAN_FAIL_ON", policy if source == "env" else "invalid")
     process = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
@@ -193,7 +214,6 @@ def test_run_passes_resolved_policy_to_real_check(tmp_path, monkeypatch, source,
             argparse.Namespace(
                 project_dir=str(project),
                 fail_on=policy if source == "cli" else None,
-                format="json",
             )
         )
         == expected
@@ -203,6 +223,7 @@ def test_run_passes_resolved_policy_to_real_check(tmp_path, monkeypatch, source,
         call.args[0] for call in process.call_args_list if call.args[0][:2] == ["dbt", "compile"]
     ]
     assert compile_calls == [["dbt", "compile"]] * 2
+    assert json.loads(capsys.readouterr().out)["summary"]["warning"] == 1
 
 
 @pytest.mark.parametrize("failed_compile", [1, 2])

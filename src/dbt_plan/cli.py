@@ -574,7 +574,10 @@ def _do_init(args: argparse.Namespace) -> None:
     project_dir = Path(args.project_dir)
     config_path = project_dir / ".dbt-plan.yml"
 
-    if config_path.exists():
+    try:
+        with config_path.open("x", encoding="utf-8") as config_file:
+            config_file.write(_SAMPLE_CONFIG)
+    except FileExistsError:
         print(
             f"Config already exists: {config_path}\n"
             "Edit it directly, or delete it and re-run 'dbt-plan init'.",
@@ -582,7 +585,6 @@ def _do_init(args: argparse.Namespace) -> None:
         )
         sys.exit(ERROR_EXIT_CODE)
 
-    config_path.write_text(_SAMPLE_CONFIG, encoding="utf-8")
     print(f"Created {config_path}")
 
     _gitignore_snapshots(project_dir)
@@ -1408,7 +1410,7 @@ def _do_check(args: argparse.Namespace) -> int:
     no_color = getattr(args, "no_color", False) or config.no_color
     verbose = getattr(args, "verbose", False) or config.verbose
     cli_dialect = getattr(args, "dialect", None)
-    if ack_flag := getattr(args, "acknowledge", None):
+    if (ack_flag := getattr(args, "acknowledge", None)) is not None:
         config.acknowledge_models = [m.strip() for m in ack_flag.split(",") if m.strip()]
 
     def _log(msg: str) -> None:
@@ -2825,7 +2827,7 @@ def _do_run(args: argparse.Namespace) -> int:
 
     project_dir = Path(args.project_dir)
     target_dir = getattr(args, "target_dir", "target")
-    fmt = getattr(args, "format", None) or "text"
+    fmt = getattr(args, "format", None)
     no_color = getattr(args, "no_color", False)
     verbose = getattr(args, "verbose", False)
     dialect = getattr(args, "dialect", None)
