@@ -131,11 +131,32 @@ def test_python_is_not_missing_sql(tmp_path, capsys, changed):
     if changed:
         m["nodes"]["model.bookshop.py_orders"]["raw_code"] = 'return df.drop("tax")'
     save(tmp_path, m)
+    # Explicit fixture timestamps: the fixture supplies no compilation
+    # evidence for the SQL model, so the check falls back to file age. Pin the
+    # compiled SQL to the manifest's timestamp; the outcome must not depend on
+    # how fast this runner happens to write files.
+    compiled_sql = tmp_path / "target/compiled/bookshop/models/orders.sql"
+    manifest_ts = (tmp_path / "target/manifest.json").stat().st_mtime_ns
+    os.utime(compiled_sql, ns=(manifest_ts, manifest_ts))
     code, out = check(tmp_path, capsys)
-    assert out.get("uncompiled_models", []) == []
-    assert code == (2 if changed else 0)
+    assert out.get("uncompiled_models", []) == [], json.dumps(out)
+    assert code == (2 if changed else 0), json.dumps(out)
     if changed:
         assert "Python" in json.dumps(out)
+
+
+def test_genuinely_stale_compiled_sql_is_reported(tmp_path, capsys):
+    project(tmp_path, after="select 1 as id, 2 as tax")
+    # Explicit fixture timestamps: compiled SQL older than the manifest by
+    # more than the one-second fallback tolerance must still be reported.
+    compiled_sql = tmp_path / "target/compiled/bookshop/models/orders.sql"
+    manifest = tmp_path / "target/manifest.json"
+    stale_ts = manifest.stat().st_mtime_ns - 2_000_000_000
+    os.utime(compiled_sql, ns=(stale_ts, stale_ts))
+    code, out = check(tmp_path, capsys)
+    assert code == 2, json.dumps(out)
+    assert out.get("stale_sources") == ["models/orders.sql"], json.dumps(out)
+    assert out.get("uncompiled_models", []) == [], json.dumps(out)
 
 
 @pytest.mark.parametrize("selection", ["orders+2", "@orders", "2+orders", "orders++", "typo"])
