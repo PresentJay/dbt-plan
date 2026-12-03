@@ -84,6 +84,21 @@ def test_one_sided_cast_change(tmp_path, capsys, before, after):
     assert "TYPE CHANGED" in json.dumps(out)
 
 
+def test_changed_relation_quoting_with_identical_sql(tmp_path, capsys):
+    manifest = project(tmp_path, after="select 1 as id, 2 as tax")
+    node = manifest["nodes"]["model.bookshop.orders"]
+    node.update(alias="order-books", relation_name='"main"."order-books"')
+    save(tmp_path, manifest, base=True)
+    save(tmp_path, manifest)
+    assert check(tmp_path, capsys)[0] == 0
+
+    node["relation_name"] = '"main".order-books'
+    save(tmp_path, manifest)
+    code, report = check(tmp_path, capsys)
+    assert code == 2
+    assert "RELATION CHANGED (relation_name)" in json.dumps(report["models"])
+
+
 @pytest.mark.parametrize("changed_field", ["raw_code", "compiled_code"])
 def test_snapshot_change_from_manifests(tmp_path, capsys, changed_field):
     m = project(tmp_path, after="select 1 as id, 2 as tax")

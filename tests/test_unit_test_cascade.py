@@ -57,6 +57,34 @@ class TestReadingFixtures:
         assert expect.columns == frozenset({"a", "b"})
         assert expect.model == "stg"
 
+    @pytest.mark.parametrize(
+        "model,version,stem", [("orders", 1, "orders_public"), ("orders 1", 2, "orders_v2")]
+    )
+    def test_expect_uses_the_tested_version_file(self, model, version, stem):
+        uid = f"unit_test.p.orders.shape_v{version}"
+        test = _unit_test(uid, model, expect={"rows": [{"doomed": 2}]})
+        test["version"] = version
+        test["package_name"] = "p"
+        test["depends_on"] = {
+            "nodes": ["model.dep.orders.v1", "model.p.orders.v2", "model.p.orders.v1"]
+        }
+        manifest = _manifest(test)
+        manifest["nodes"] = {
+            "model.dep.orders.v1": {"name": "orders", "version": 1, "path": "foreign.sql"},
+            "model.p.orders.v2": {
+                "name": "orders",
+                "version": 2,
+                "latest_version": 2,
+                "path": "orders_v2.sql",
+            },
+            "model.p.orders.v1": {
+                "name": "orders",
+                "version": 1,
+                "path": "marts/orders_public.sql",
+            },
+        }
+        assert build_unit_test_index(manifest)[uid].fixtures[0].model == stem
+
     def test_inline_csv_gives_its_header(self):
         index = build_unit_test_index(
             _manifest(

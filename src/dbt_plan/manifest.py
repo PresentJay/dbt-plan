@@ -224,6 +224,9 @@ def load_manifest(manifest_path: str | Path) -> dict:
         "exposures": full.get("exposures") or {},
         "source_dirs": _source_dirs(full),
     }
+    disabled = full.get("disabled")
+    if isinstance(disabled, dict) and disabled:
+        result["disabled_model_ids"] = [uid for uid in disabled if uid.startswith("model.")]
     result.update(_source_provenance(full))
     del full
     return result
@@ -414,6 +417,16 @@ def _resolve_input_model(input_expr: str, manifest: dict, test_node: dict) -> st
     name = args[-1]
     package = args[0] if len(args) == 2 else None
     version = keywords.get("v", keywords.get("version"))
+    return _dependency_model_key(name, package, version, manifest, test_node)
+
+
+def _dependency_model_key(
+    name: str,
+    package: str | None,
+    version: str | int | float | None,
+    manifest: dict,
+    test_node: dict,
+) -> str:
     nodes = manifest.get("nodes") or {}
     dependencies = (test_node.get("depends_on") or {}).get("nodes") or []
     candidates = []
@@ -450,13 +463,21 @@ def build_unit_test_index(manifest: dict) -> dict[str, UnitTestNode]:
         if config.get("enabled") is False:
             continue
         tested_model = node.get("model") or ""
+        expect_model = tested_model
+        version = node.get("version")
+        if version is not None and (model_parts := tested_model.split()):
+            package = node.get("package_name")
+            if not package and node_id.startswith("unit_test."):
+                package = node_id.split(".")[1]
+            # dbt may keep "name version" in model, even after expanding tests per version.
+            expect_model = _dependency_model_key(model_parts[0], package, version, manifest, node)
 
         fixtures: list[UnitTestFixture] = []
         expect_cols, expect_reason = _fixture_columns(node.get("expect") or {})
         fixtures.append(
             UnitTestFixture(
                 label="expect",
-                model=tested_model,
+                model=expect_model,
                 columns=expect_cols,
                 unreadable_reason=expect_reason,
             )
