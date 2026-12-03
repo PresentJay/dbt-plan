@@ -2530,14 +2530,17 @@ jobs:
           dbt compile
           code=0
           report="$RUNNER_TEMP/dbt-plan-report.json"
-          # Override only the new policy; retain legacy warning codes and acknowledgements.
+          # The wrapper owns the gate and keeps legacy warning opt-out and acknowledgements.
           # Older pinned packages ignore this environment variable (no new CLI flag).
           export DBT_PLAN_FAIL_ON=warning
-          if ! policy=$(python -c 'from dbt_plan.config import Config; print("destructive" if Config.load().warning_exit_code == 0 else "warning")'); then
+          if ! warning_code=$(python -c 'from dbt_plan.config import Config; print(Config.load().warning_exit_code)'); then
             echo "::error::Could not resolve dbt-plan warning policy"
             exit 3
           fi
-          export DBT_PLAN_FAIL_ON="$policy"
+          case "$warning_code" in
+            0) export DBT_PLAN_FAIL_ON=destructive ;;
+            1) export DBT_PLAN_WARNING_EXIT_CODE=2 ;; # Code 1 identifies active destructive findings.
+          esac
           dbt-plan check --format json > "$report" || code=$?
           # Older releases also used codes 1/2 for execution failures. No report
           # means no verdict, regardless of a user-selected warning policy.
@@ -2610,14 +2613,17 @@ jobs:
           esac
           rendered=0
           markdown="$RUNNER_TEMP/dbt-plan-report.md"
-          # Override only the new policy; retain legacy warning codes and acknowledgements.
+          # Match the policy used to capture the JSON report.
           # Older pinned packages ignore this environment variable (no new CLI flag).
           export DBT_PLAN_FAIL_ON=warning
-          if ! policy=$(python -c 'from dbt_plan.config import Config; print("destructive" if Config.load().warning_exit_code == 0 else "warning")'); then
+          if ! warning_code=$(python -c 'from dbt_plan.config import Config; print(Config.load().warning_exit_code)'); then
             echo "::error::Could not resolve dbt-plan warning policy"
             exit 3
           fi
-          export DBT_PLAN_FAIL_ON="$policy"
+          case "$warning_code" in
+            0) export DBT_PLAN_FAIL_ON=destructive ;;
+            1) export DBT_PLAN_WARNING_EXIT_CODE=2 ;;
+          esac
           dbt-plan check --format github > "$markdown" || rendered=$?
           case "$rendered" in
             0|1|2)

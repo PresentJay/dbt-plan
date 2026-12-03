@@ -118,14 +118,17 @@ runs:
           set -- --dialect "$DIALECT"
         fi
         report="$RUNNER_TEMP/dbt-plan-report.json"
-        # Override only the new policy; retain legacy warning codes and acknowledgements.
+        # The wrapper owns the gate and keeps legacy warning opt-out and acknowledgements.
         # Older pinned packages ignore this environment variable (no new CLI flag).
         export DBT_PLAN_FAIL_ON=warning
-        if ! policy=$(python -c 'from dbt_plan.config import Config; print("destructive" if Config.load().warning_exit_code == 0 else "warning")'); then
+        if ! warning_code=$(python -c 'from dbt_plan.config import Config; print(Config.load().warning_exit_code)'); then
           echo "::error::Could not resolve dbt-plan warning policy"
           exit 3
         fi
-        export DBT_PLAN_FAIL_ON="$policy"
+        case "$warning_code" in
+          0) export DBT_PLAN_FAIL_ON=destructive ;;
+          1) export DBT_PLAN_WARNING_EXIT_CODE=2 ;; # Code 1 identifies active destructive findings.
+        esac
         code=0
         dbt-plan check --target-dir "$TARGET_DIR" "$@" --format json > "$report" || code=$?
         case "$code" in
