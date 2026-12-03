@@ -2797,17 +2797,6 @@ def _do_agent_setup(args: argparse.Namespace) -> None:
     print(f"Coding agents that read {path.name} will pick this up automatically.")
 
 
-def _is_snapshot_path(status_line: str) -> bool:
-    """True when a `git status --porcelain` line is only dbt-plan's own snapshot.
-
-    Matched as a path prefix, not a substring: someone's `models/.dbt-plan-notes.md`
-    is their work, and treating it as ours would leave it out of the stash and then
-    out of the baseline.
-    """
-    path = status_line[3:].strip().strip('"')
-    return path == SNAPSHOT_DIR.rstrip("/") or path.startswith(SNAPSHOT_DIR)
-
-
 def _do_run(args: argparse.Namespace) -> int:
     """One-command check: compile baseline, compile current, run check.
 
@@ -2824,6 +2813,15 @@ def _do_run(args: argparse.Namespace) -> int:
     import subprocess
 
     from dbt_plan.config import Config
+    from dbt_plan.stash import (
+        CheckoutError,
+        HeadRestoreError,
+        StashError,
+        borrowed_head,
+        clean_worktree,
+        merge_base,
+        worktree_status,
+    )
 
     project_dir = Path(args.project_dir)
     target_dir = getattr(args, "target_dir", "target")
@@ -2879,14 +2877,7 @@ def _do_run(args: argparse.Namespace) -> int:
 
     # 1. Check for uncommitted changes
     try:
-        git_status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(project_dir),
-        )
+        git_status = worktree_status(project_dir)
     except FileNotFoundError:
         print(
             "Error: git not found. The 'run' command requires git to manage baseline snapshots.\n"
@@ -2901,26 +2892,11 @@ def _do_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
-    # dbt-plan's own snapshot is not the user's work. Counting it would stash it,
-    # and the pop then collides with the snapshot this run is about to write --
-    # leaving their real changes in the stash. `snapshot` gitignores it, so this
-    # only matters when that could not be written.
-    has_changes = any(
-        line.strip() and not _is_snapshot_path(line) for line in git_status.stdout.splitlines()
-    )
+    has_changes = bool(git_status.stdout.strip())
 
     # 2. Say what the baseline is. Without `--against`, it is your last commit --
     # so a change you already committed is not in the comparison at all, and the
     # only way to notice used to be reading the source.
-    from dbt_plan.stash import (
-        CheckoutError,
-        HeadRestoreError,
-        StashError,
-        borrowed_head,
-        clean_worktree,
-        merge_base,
-    )
-
     baseline_ref = None
     if against:
         try:
@@ -2988,8 +2964,7 @@ def _do_run(args: argparse.Namespace) -> int:
         return ERROR_EXIT_CODE
     except StashError as e:
         print(
-            "Error: could not stash your uncommitted changes, so a clean "
-            f"baseline cannot be compiled:\n{e}\n"
+            f"Error: could not prepare a clean Git baseline:\n{e}\n"
             "  Check git status and any recovery instructions above before retrying, or use\n"
             "  the manual workflow: dbt compile -> dbt-plan snapshot -> dbt-plan check",
             file=sys.stderr,

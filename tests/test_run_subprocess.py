@@ -256,8 +256,9 @@ class TestGitStashSafety:
 
             if cmd == ["dbt", "--version"]:
                 result.returncode = 0
-            elif cmd == ["git", "status", "--porcelain"]:
-                result.stdout = "M models/test.sql\n"  # has changes
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
+                if not any(c[:3] == ["git", "stash", "push"] for c in call_sequence):
+                    result.stdout = " M models/test.sql\n"
                 result.returncode = 0
             elif (
                 isinstance(cmd, list)
@@ -312,7 +313,7 @@ class TestGitStashSafety:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = ""  # no changes
             elif cmd == ["dbt", "compile"]:
                 # Compile fails so we can exit early without needing full project
@@ -352,7 +353,7 @@ class TestGitStashSafety:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = "M models/test.sql\n"
             elif isinstance(cmd, list) and "push" in cmd and "stash" in cmd:
                 # stash push fails
@@ -396,7 +397,7 @@ class TestCompileFailureHandling:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = ""  # no changes, skip stash
             elif cmd == ["dbt", "compile"]:
                 result.returncode = 1
@@ -433,7 +434,7 @@ class TestCompileFailureHandling:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = ""  # no changes, skip stash
             elif cmd == ["dbt", "compile"]:
                 compile_call += 1
@@ -525,12 +526,15 @@ class TestShellInjectionSafety:
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
         # Verify the compile call passed pipe as literal arg (list form, no shell)
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         assert compile_call[0][0] == ["dbt", "compile", "|", "tee", "log.txt"]
 
     @patch("subprocess.run")
@@ -552,11 +556,14 @@ class TestShellInjectionSafety:
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         assert compile_call[0][0] == ["dbt", "compile", ">", "/dev/null"]
 
     @patch("subprocess.run")
@@ -578,11 +585,14 @@ class TestShellInjectionSafety:
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         # The dangerous command is NOT executed — it's just a literal arg to dbt
         assert compile_call[0][0] == ["dbt", "compile", ";", "rm", "-rf", "/"]
 
@@ -611,11 +621,14 @@ class TestShellInjectionSafety:
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         # shlex splits $(cat /etc/passwd) into two tokens, but neither is executed
         assert compile_call[0][0] == ["dbt", "compile", "$(cat", "/etc/passwd)"]
 
@@ -666,7 +679,7 @@ class TestGitNotFound:
             result.stderr = ""
             if cmd == ["dbt", "--version"]:
                 result.returncode = 0
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.returncode = 128  # not a git repo
             else:
                 result.returncode = 0
@@ -724,8 +737,10 @@ class TestFullRunStructure:
             result.stderr = ""
             result.returncode = 0
 
-            if cmd == ["git", "status", "--porcelain"]:
-                result.stdout = "M models/test.sql\n"
+            if cmd[:3] == ["git", "status", "--porcelain"] and not any(
+                c[:3] == ["git", "stash", "push"] for c in call_sequence
+            ):
+                result.stdout = " M models/test.sql\n"
             if cmd == ["git", "rev-parse", "stash@{0}"]:
                 pushed = any(c[:3] == ["git", "stash", "push"] for c in call_sequence)
                 result.stdout = "a" * 40 if pushed else ""
@@ -742,7 +757,7 @@ class TestFullRunStructure:
         self._order(
             call_sequence,
             ["dbt", "--version"],
-            ["git", "status", "--porcelain"],
+            next(c for c in call_sequence if c[:3] == ["git", "status", "--porcelain"]),
             push,
             # The exact stash entry is recorded so the restore cannot pop another.
             ["git", "rev-parse", "stash@{0}"],
@@ -789,7 +804,7 @@ class TestFullRunStructure:
         self._order(
             call_sequence,
             ["dbt", "--version"],
-            ["git", "status", "--porcelain"],
+            next(c for c in call_sequence if c[:3] == ["git", "status", "--porcelain"]),
             ["dbt", "compile"],  # baseline
             ["dbt", "compile"],  # current
         )
@@ -825,7 +840,7 @@ class TestStashPushFailureHalts:
             result.stderr = ""
             result.returncode = 0
 
-            if cmd == ["git", "status", "--porcelain"]:
+            if cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = "M dirty.sql\n"
             elif isinstance(cmd, list) and "push" in cmd and "stash" in cmd:
                 result.returncode = 1  # stash push FAILS

@@ -173,6 +173,94 @@ class TestHappyPath:
         assert _git(repo, "stash", "list").stdout.strip() == "", "stash must not be left behind"
 
 
+def test_run_stashes_untracked_files_despite_status_config(tmp_path):
+    repo = _repo(tmp_path)
+    untracked = repo / "local_macro.sql"
+    untracked.write_text("local macro\n", encoding="utf-8")
+    _git(repo, "config", "status.showUntrackedFiles", "no")
+    present_during_snapshot = []
+
+    with (
+        patch(
+            "dbt_plan.cli._do_snapshot",
+            side_effect=lambda _: present_during_snapshot.append(untracked.exists()),
+        ),
+        patch("dbt_plan.cli._do_check", return_value=0),
+    ):
+        assert _run(_args(repo, "git --version")) == 0
+
+    assert present_during_snapshot == [False]
+    assert untracked.read_text(encoding="utf-8") == "local macro\n"
+    assert _git(repo, "stash", "list").stdout == ""
+
+
+def test_run_does_not_compile_when_stash_leaves_untracked_files(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    nested = repo / "nested"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+    (nested / "local_macro.sql").write_text("local macro\n", encoding="utf-8")
+    _git(nested, "add", "local_macro.sql")
+    _git(
+        nested,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-qm",
+        "nested macro",
+    )
+    model = repo / "model.sql"
+    model.write_text("staged\n", encoding="utf-8")
+    _git(repo, "add", "model.sql")
+    model.write_text("working\n", encoding="utf-8")
+    before = _git(repo, "status", "--porcelain", "--untracked-files=all").stdout
+    staged = _git(repo, "show", ":model.sql").stdout
+
+    with (
+        patch("dbt_plan.cli._do_snapshot") as snapshot,
+        patch("dbt_plan.cli._do_check", return_value=0),
+    ):
+        assert _run(_args(repo, "git --version")) == 3
+
+    snapshot.assert_not_called()
+    err = capsys.readouterr().err
+    assert "Compiling baseline" not in err
+    assert "nested" in err and "stash" in err
+    assert _git(repo, "status", "--porcelain", "--untracked-files=all").stdout == before
+    assert _git(repo, "show", ":model.sql").stdout == staged
+    assert model.read_text(encoding="utf-8") == "working\n"
+    assert (nested / "local_macro.sql").read_text(encoding="utf-8") == "local macro\n"
+    assert _git(repo, "stash", "list").stdout == ""
+
+
+def test_run_preserves_an_in_progress_merge(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    _git(repo, "checkout", "-qb", "incoming")
+    (repo / "model.sql").write_text("SELECT 2 AS a\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "incoming SQL")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "--no-ff", "--no-commit", "incoming")
+    parents = _git(repo, "rev-parse", "HEAD", "MERGE_HEAD").stdout
+    staged = _git(repo, "diff", "--cached").stdout
+
+    with (
+        patch("dbt_plan.cli._do_snapshot") as snapshot,
+        patch("dbt_plan.cli._do_check", return_value=0),
+    ):
+        assert _run(_args(repo, "git --version")) == 3
+
+    snapshot.assert_not_called()
+    err = capsys.readouterr().err
+    assert "Compiling baseline" not in err
+    assert "merge in progress" in err
+    assert _git(repo, "rev-parse", "HEAD", "MERGE_HEAD").stdout == parents
+    assert _git(repo, "diff", "--cached").stdout == staged
+    assert (repo / "model.sql").read_text(encoding="utf-8") == "SELECT 2 AS a\n"
+    assert _git(repo, "stash", "list").stdout == ""
+
+
 @pytest.mark.parametrize("cmd", ["true", "false"])
 def test_never_leaves_a_dbt_plan_stash_behind_on_success(tmp_path, cmd):
     """Whatever the compile does, a successful restore leaves no entry."""
@@ -203,22 +291,27 @@ class TestTheSnapshotIsNotTheUsersWork:
     stash after a command that touched nothing of theirs is the bug.
     """
 
-    @pytest.mark.parametrize(
-        "line,ours",
-        [
-            ("?? .dbt-plan/", True),
-            ("?? .dbt-plan/base/compiled/m.sql", True),
-            (" M models/stg_orders.sql", False),
-            (" M .gitignore", False),
-            # A prefix match, not a substring: these are somebody's own files.
-            ("?? models/.dbt-plan-notes.md", False),
-            ("?? .dbt-plan-notes.md", False),
-        ],
-    )
-    def test_which_status_lines_are_ours(self, line, ours):
-        from dbt_plan.cli import _is_snapshot_path
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_worktree_status_excludes_only_the_snapshot(self, tmp_path, nested):
+        from dbt_plan.stash import worktree_status
 
-        assert _is_snapshot_path(line) is ours
+        repo = _repo(tmp_path)
+        project = repo / "project" if nested else repo
+        if nested:
+            project.mkdir()
+            (project / "dbt_project.yml").write_text("name: fixture\n", encoding="utf-8")
+            _git(repo, "add", "project/dbt_project.yml")
+            _git(repo, "commit", "-qm", "nested project")
+        snapshot = project / ".dbt-plan" / "base"
+        snapshot.mkdir(parents=True)
+        (snapshot / "saved.sql").write_text("snapshot\n", encoding="utf-8")
+        assert worktree_status(project).stdout == ""
+
+        notes = project / ".dbt-plan-notes.md"
+        notes.write_text("local notes\n", encoding="utf-8")
+        assert worktree_status(project).stdout.splitlines() == [
+            f"?? {notes.relative_to(repo).as_posix()}"
+        ]
 
     def test_the_stash_leaves_the_snapshot_in_the_tree(self, tmp_path):
         """So the snapshot written during the block cannot collide with the pop."""
@@ -268,36 +361,24 @@ class TestTheSnapshotIsNotTheUsersWork:
         assert "Snapshot saved" in captured.err
         assert "Snapshot saved" not in captured.out
 
-    def test_run_does_not_stash_for_the_snapshot_alone(self, tmp_path):
+    def test_run_does_not_stash_for_the_snapshot_alone(self, tmp_path, capsys):
         """An otherwise clean tree with a snapshot in it must not be stashed at all.
 
         Belt and braces next to the pathspec: the fewer times `run` reaches for the
         stash, the fewer ways it can leave someone's work in one.
         """
-        from unittest.mock import MagicMock
-
-        from dbt_plan.cli import _do_run
-        from dbt_plan.config import Config
-
-        calls = []
-
-        def side_effect(cmd, **kw):
-            calls.append(cmd)
-            result = MagicMock()
-            result.stdout = "?? .dbt-plan/\n" if cmd[-1] == "--porcelain" else ""
-            result.stderr = ""
-            result.returncode = 0
-            return result
+        repo = _repo(tmp_path)
+        snapshot = repo / ".dbt-plan"
+        snapshot.mkdir()
+        (snapshot / "saved.sql").write_text("snapshot\n", encoding="utf-8")
 
         with (
-            patch("subprocess.run", side_effect=side_effect),
             patch("dbt_plan.cli._do_snapshot"),
             patch("dbt_plan.cli._do_check", return_value=0),
-            patch("dbt_plan.config.Config.load", return_value=Config()),
         ):
-            assert _do_run(_args(tmp_path, "dbt compile")) == 0
+            assert _do_run(_args(repo, "git --version")) == 0
 
-        assert [c for c in calls if isinstance(c, list) and "stash" in c] == []
+        assert "Stashing uncommitted changes" not in capsys.readouterr().err
 
 
 class TestRunJsonStdoutIsPureJson:
