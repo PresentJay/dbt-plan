@@ -400,7 +400,9 @@ def _input_model(input_expr: str) -> str:
     return _resolve_input_model(input_expr, {}, {})
 
 
-def _resolve_input_model(input_expr: str, manifest: dict, test_node: dict) -> str:
+def _resolve_input_model(
+    input_expr: str, manifest: dict, test_node: dict, tested_node: dict | None = None
+) -> str:
     """Resolve ref version/package through dependencies to the actual compiled name."""
     try:
         call = ast.parse(input_expr.strip(), mode="eval").body
@@ -417,18 +419,24 @@ def _resolve_input_model(input_expr: str, manifest: dict, test_node: dict) -> st
     name = args[-1]
     package = args[0] if len(args) == 2 else None
     version = keywords.get("v", keywords.get("version"))
-    return _dependency_model_key(name, package, version, manifest, test_node)
+    # dbt records given refs on the model under test. Some manifests list them on the test.
+    match = (
+        _dependency_model(name, package, version, manifest, tested_node) if tested_node else None
+    )
+    if match is None:
+        match = _dependency_model(name, package, version, manifest, test_node)
+    return _fixture_model_key(match, name, version)
 
 
-def _dependency_model_key(
+def _dependency_model(
     name: str,
     package: str | None,
     version: str | int | float | None,
     manifest: dict,
-    test_node: dict,
-) -> str:
+    owner: dict,
+) -> tuple[str, dict] | None:
     nodes = manifest.get("nodes") or {}
-    dependencies = (test_node.get("depends_on") or {}).get("nodes") or []
+    dependencies = (owner.get("depends_on") or {}).get("nodes") or []
     candidates = []
     for nid in dependencies:
         node = nodes.get(nid) or {}
@@ -449,8 +457,14 @@ def _dependency_model_key(
         ]
         if len(latest) == 1:
             candidates = latest
-    if len(candidates) == 1:
-        nid, node = candidates[0]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _fixture_model_key(
+    match: tuple[str, dict] | None, name: str, version: str | int | float | None
+) -> str:
+    if match:
+        nid, node = match
         return PurePosixPath(node["path"]).stem if node.get("path") else model_key(nid)
     return f"{name}_v{version}" if version is not None else name
 
@@ -464,13 +478,16 @@ def build_unit_test_index(manifest: dict) -> dict[str, UnitTestNode]:
             continue
         tested_model = node.get("model") or ""
         expect_model = tested_model
+        target = None
         version = node.get("version")
-        if version is not None and (model_parts := tested_model.split()):
+        if model_parts := tested_model.split():
             package = node.get("package_name")
             if not package and node_id.startswith("unit_test."):
                 package = node_id.split(".")[1]
             # dbt may keep "name version" in model, even after expanding tests per version.
-            expect_model = _dependency_model_key(model_parts[0], package, version, manifest, node)
+            target = _dependency_model(model_parts[0], package, version, manifest, node)
+            if version is not None:
+                expect_model = _fixture_model_key(target, model_parts[0], version)
 
         fixtures: list[UnitTestFixture] = []
         expect_cols, expect_reason = _fixture_columns(node.get("expect") or {})
@@ -483,7 +500,9 @@ def build_unit_test_index(manifest: dict) -> dict[str, UnitTestNode]:
             )
         )
         for given in node.get("given") or []:
-            input_model = _resolve_input_model(given.get("input") or "", manifest, node)
+            input_model = _resolve_input_model(
+                given.get("input") or "", manifest, node, target[1] if target else None
+            )
             if not input_model:
                 continue  # a source, or something that is not a ref()
             given_cols, given_reason = _fixture_columns(given)

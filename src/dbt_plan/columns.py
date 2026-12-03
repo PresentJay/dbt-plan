@@ -1,5 +1,6 @@
 """SQLGlot-based column extraction from compiled SQL."""
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -348,6 +349,45 @@ def _resolve_star_columns(
         columns.extend(expanded)
 
     return columns or None
+
+
+def new_set_width_mismatch(
+    sql: str,
+    dialect: str,
+    base_table_columns: Callable[[str], list[str] | None],
+    current_table_columns: Callable[[str], list[str] | None],
+) -> tuple[int, int] | None:
+    """Find a positional set operation whose branches used to have equal widths."""
+    if "*" not in sql or not re.search(r"\b(?:union|intersect|except|minus)\b", sql, re.I):
+        return None  # An unchanged explicit projection cannot gain or lose a column here.
+
+    def width(select, resolver):
+        if select is None or select.args.get("kind"):
+            return None
+        ctes = _cte_bodies(select, dialect)
+        if ctes is None:
+            return None
+        if all(isinstance(expr.unalias(), exp.Literal) for expr in select.expressions):
+            return len(select.expressions)
+        columns = _resolve_star_columns(select, ctes, frozenset(), dialect, resolver)
+        return len(columns) if columns is not None else None
+
+    try:
+        tree = sqlglot.parse_one(sql.lstrip("\ufeff"), dialect=dialect)
+        for operation in tree.find_all(exp.SetOperation):
+            if operation.args.get("by_name"):
+                continue
+            left, right = _output_select(operation.this), _output_select(operation.expression)
+            new_left = width(left, current_table_columns)
+            new_right = width(right, current_table_columns)
+            if new_left is None or new_right is None or new_left == new_right:
+                continue
+            old_left = width(left, base_table_columns)
+            if old_left is not None and old_left == width(right, base_table_columns):
+                return new_left, new_right
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, ValueError, RecursionError):
+        pass
+    return None
 
 
 @dataclass(frozen=True)

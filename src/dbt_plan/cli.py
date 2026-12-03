@@ -1350,8 +1350,14 @@ def _do_check(args: argparse.Namespace) -> int:
     """
     # Lazy imports: sqlglot and heavy modules only loaded when actually needed
     from dataclasses import replace as _replace
+    from functools import cache
 
-    from dbt_plan.columns import extract_cast_types, extract_column_details, extract_columns
+    from dbt_plan.columns import (
+        extract_cast_types,
+        extract_column_details,
+        extract_columns,
+        new_set_width_mismatch,
+    )
     from dbt_plan.config import Config, sqlglot_dialect_for_adapter
     from dbt_plan.diff import ModelDiff, diff_compiled_dirs, iter_model_sql, iter_non_model_sql
     from dbt_plan.findings import Evidence, findings_from_result
@@ -2203,6 +2209,18 @@ def _do_check(args: argparse.Namespace) -> int:
         ):
             del test_sql_index[name]
 
+    @cache
+    def set_width_mismatch_of(name: str) -> tuple[int, int] | None:
+        if name in already_changed or name not in base_paths:
+            return None
+        try:
+            sql = _read_diff_sql(None, current_paths.get(name))
+        except OSError:
+            return None
+        if sql is None:
+            return None
+        return new_set_width_mismatch(sql, dialect, base_table_columns, current_table_columns)
+
     # 3d. Cascade impact analysis (extracted to predictor module)
     predictions, downstream_map = analyze_cascade_impacts(
         predictions=predictions,
@@ -2218,6 +2236,7 @@ def _do_check(args: argparse.Namespace) -> int:
         test_sql_index=test_sql_index,
         base_columns_of=base_table_columns.by_model,
         current_columns_of=current_table_columns.by_model,
+        set_width_mismatch_of=set_width_mismatch_of,
         columns_read_of=_make_reference_reader(
             compiled_sql_index,
             node_index,

@@ -94,6 +94,33 @@ def test_unit_fixture_resolves_version_and_compiled_name(ref, path):
     assert result.downstream_impacts[0].risk == "unit_test_failure"
 
 
+def test_given_ref_uses_the_tested_models_dependencies():
+    source = "model.p.orders.v1"
+    reader = "model.p.version_reader"
+    test = "unit_test.p.version_reader.shape"
+    manifest = {
+        "nodes": {
+            source: {"name": "orders", "version": 1, "path": "orders_public.sql"},
+            reader: {"name": "version_reader", "depends_on": {"nodes": [source]}},
+        },
+        "unit_tests": {
+            test: {
+                "name": "shape",
+                "model": "version_reader",
+                "depends_on": {"nodes": [reader]},
+                "expect": {"rows": [{"id": 1}]},
+                "given": [{"input": "ref('orders')", "rows": [{"id": 1, "status": "active"}]}],
+            }
+        },
+        "child_map": {source: [reader], reader: [test]},
+    }
+    result = cascade(manifest, name="orders_public", nid=source, downstream=[reader])
+    assert result.safety == Safety.WARNING
+    assert [(impact.risk, impact.reason) for impact in result.downstream_impacts] == [
+        ("unit_test_failure", "given for orders_public names dropped column(s): status")
+    ]
+
+
 def test_ephemeral_inherited_loss_reaches_its_data_tests():
     manifest = {
         "nodes": {
