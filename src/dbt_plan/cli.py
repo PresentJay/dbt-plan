@@ -575,6 +575,8 @@ def _do_init(args: argparse.Namespace) -> None:
     config_path = project_dir / ".dbt-plan.yml"
 
     try:
+        if config_path.is_symlink():
+            raise FileExistsError(config_path)
         with config_path.open("x", encoding="utf-8") as config_file:
             config_file.write(_SAMPLE_CONFIG)
     except FileExistsError:
