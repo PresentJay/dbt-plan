@@ -66,12 +66,9 @@ def read_snapshot_layout(
         provenance["layout_status"] = "legacy"
         if not root.exists():
             root = base
-        # Keep the pre-versioning compatibility branch for existing snapshots.
-        dirs = (
-            current_model_dirs
-            if any((root / name).is_dir() for name in current_model_dirs)
-            else None
-        )
+        # A shared current directory can coexist with renamed historical paths.
+        model_dirs = baseline_model_dirs or current_model_dirs
+        dirs = model_dirs if any((root / name).is_dir() for name in model_dirs) else None
         return SnapshotLayout(root, dirs, provenance)
 
     version = stored["layout_version"]
