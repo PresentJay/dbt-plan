@@ -161,7 +161,7 @@ Version 1 rule codes:
   `ddl.add_column`, `ddl.drop_column`, `ddl.build_failure`, `ddl.stale_columns`,
   `ddl.ignored_removal`, `ddl.ignored_addition`.
 - `ddl.contract_violation`, `ddl.materialization_changed`,
-  `ddl.schema_policy_changed`, `ddl.relation_changed`.
+  `ddl.schema_policy_changed`, `ddl.relation_changed`, `ddl.type_changed`.
 - `ddl.verdict` for predictions with no operations; `ddl.review_required`,
   `ddl.unknown_configuration`, `ddl.unknown_operation` for unresolved rules.
 - `cascade.broken_ref`, `cascade.build_failure`, `cascade.unit_test_failure`,
