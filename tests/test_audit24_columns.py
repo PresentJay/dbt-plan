@@ -121,3 +121,14 @@ def test_unknown_excluded_name_refuses():
         )
         is None
     )
+
+
+@pytest.mark.parametrize("expression", ["cast(id as integer)", "'title'"])
+def test_duckdb_generated_names_are_unknown(expression):
+    sql = f"select keep, {expression} from books"
+    result = columns.extract_column_details(sql, dialect="duckdb")
+    assert result.columns == ["keep"]
+    assert result.has_unknown
+
+    aliased = f"select keep, {expression} as title from books"
+    assert columns.extract_columns(aliased, dialect="duckdb") == ["keep", "title"]
