@@ -66,7 +66,9 @@ def _exclude_star_columns(
     if any(value for key, value in star.args.items() if key != "except_"):
         return None
     excluded = {col.output_name.lower() for col in star.args.get("except_") or []}
-    if not excluded.issubset({name for name, _ in columns}):
+    names = {name for name, _ in columns}
+    # A CTE can rename duplicate keys (id, id_1) before the outer EXCLUDE.
+    if (excluded and len(names) != len(columns)) or not excluded.issubset(names):
         return None  # Invalid/ambiguous exclusion must not look like a valid schema.
     return [(name, cast) for name, cast in columns if name not in excluded]
 
@@ -168,6 +170,9 @@ def _cte_bodies(select: exp.Select, dialect: str) -> dict[str, exp.Expression] |
 
 
 def _projection_name(expr: exp.Expression, dialect: str) -> str | None:
+    # DuckDB generates expression names, e.g. CAST(id AS INTEGER) rather than id.
+    if dialect == "duckdb" and not isinstance(expr, exp.Alias | exp.Column):
+        return None
     # In DuckDB a projection can emit several columns even with one alias.
     if dialect == "duckdb" and any(
         isinstance(node, exp.Columns | exp.Explode | exp.Unnest)

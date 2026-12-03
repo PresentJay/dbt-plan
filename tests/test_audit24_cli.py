@@ -328,3 +328,21 @@ def test_versioned_defined_in_selection_keeps_source_refusal(tmp_path, capsys):
     timestamp = (tmp_path / "target/manifest.json").stat().st_mtime + 2
     os.utime(source, (timestamp, timestamp))
     assert check(tmp_path, capsys, "orders_v2")[0] == 2
+
+
+def test_exclude_of_duplicate_join_key_requires_review(tmp_path, capsys):
+    sql = (
+        "with books as (select 1 as id, 'sample' as title), "
+        "authors as (select 1 as id), "
+        "joined as (select books.*{author_columns} from books join authors using (id)) "
+        "select * exclude (id) from joined"
+    )
+    # DuckDB exposes the second id as id_1 at the CTE boundary.
+    project(tmp_path, sql.format(author_columns=", authors.*"), sql.format(author_columns=""))
+    assert check(tmp_path, capsys)[0] == 2
+
+
+def test_removing_cast_alias_requires_review(tmp_path, capsys):
+    query = "select cast(id as integer){alias} from (values (1)) as books(id)"
+    project(tmp_path, query.format(alias=" as id"), query.format(alias=""))
+    assert check(tmp_path, capsys)[0] == 2
