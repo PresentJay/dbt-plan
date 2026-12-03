@@ -1633,20 +1633,19 @@ def _do_check(args: argparse.Namespace) -> int:
             )
         )
 
-    # A deleted model is not in the diff. `dbt compile` never removes what it wrote
-    # before, so the orphaned compiled file is on both sides with identical bytes,
-    # and the MODEL REMOVED rule that exists for exactly this case could never fire
-    # in the normal flow. The manifest is the authority: a model the base manifest
-    # had and the current one does not is gone, whatever target/ still contains.
-    already = {d.model_name for d in model_diffs}
-    deleted = sorted(
-        name for name in base_model_names if name not in model_names and name not in already
-    )
+    # dbt can leave earlier compiled SQL behind after a model disappears.
+    deleted = {
+        node.name
+        for node_id, node in base_node_id_index.items()
+        if node_id not in node_id_index and node.name not in model_names
+    }
     if deleted:
-        base_sql_by_stem = {f.stem: f for f in iter_model_sql(base_compiled, base_model_dirs)}
-        for name in deleted:
-            model_diffs.append(ModelDiff(name, "removed", base_sql_by_stem.get(name), None))
-        _log(f"Deleted from the manifest, still compiled: {', '.join(deleted)}")
+        deleted_names = sorted(deleted)
+        diffs_by_name = {diff.model_name: diff for diff in model_diffs}
+        for name in deleted_names:
+            diffs_by_name[name] = ModelDiff(name, "removed", base_paths.get(name), None)
+        model_diffs = list(diffs_by_name.values())
+        _log(f"Deleted from the manifest: {', '.join(deleted_names)}")
 
     # Filter: --select. After the manifest, because `fct_orders+` needs the graph.
     select_models = getattr(args, "select", None)
@@ -1850,8 +1849,8 @@ def _do_check(args: argparse.Namespace) -> int:
     column_evidence: dict[str, Evidence] = {}
 
     for diff in model_diffs:
-        # O(1) lookup via index instead of O(N) scan
-        node = node_index.get(diff.model_name)
+        # A current lookup alias can shadow a removed model's compiled name.
+        node = None if diff.model_name in deleted else node_index.get(diff.model_name)
         if node is None:
             node = base_node_index.get(diff.model_name)
         if node is None:

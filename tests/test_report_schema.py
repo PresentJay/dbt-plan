@@ -47,7 +47,7 @@ def cli_report(tmp_path_factory):
             "nodes": {"model.bookstore.orders": node},
             "child_map": {},
         }
-        if scenario == "cascade":
+        if scenario in ("cascade", "cascade_acknowledged"):
             manifest["nodes"]["model.bookstore.order_totals"] = {
                 "name": "order_totals",
                 "resource_type": "model",
@@ -107,6 +107,8 @@ def cli_report(tmp_path_factory):
         args = ["check", "--format", "json"]
         if scenario == "acknowledged":
             args += ["--acknowledge", "orders"]
+        if scenario == "cascade_acknowledged":
+            args += ["--acknowledge", "orders,order_totals"]
         result = invoke(*args)
         assert result.stdout, result.stderr
         return json.loads(result.stdout), result.returncode
@@ -155,6 +157,7 @@ def test_schema_is_valid_and_all_references_are_local(schema):
         ("baseline_corrupt", 2, None),
         ("stale", 2, None),
         ("cascade", 1, "destructive"),
+        ("cascade_acknowledged", 0, "destructive"),
     ],
 )
 def test_real_cli_reports(validator, cli_report, scenario, code, safety):
@@ -175,11 +178,16 @@ def test_real_cli_reports(validator, cli_report, scenario, code, safety):
         assert report["stale_sources"]
     if scenario == "acknowledged":
         assert report["models"][0]["acknowledged"] is True
-    if scenario == "cascade":
+    if scenario in ("cascade", "cascade_acknowledged"):
         model = report["models"][0]
         assert model["downstream"]
         assert model["downstream_impacts"]
         assert model["downstream_exposures"]
+        if scenario == "cascade_acknowledged":
+            assert model["own_safety"] == "destructive"
+            assert model["own_waived"] is True
+            assert model["downstream_impacts"][0]["waived"] is True
+            assert model["downstream_impacts"][0]["waiver_reason"]
     assert report["analysis"]["dialect"] == "snowflake"
     assert report["analysis"]["baseline"]["created_at"]
 
@@ -273,9 +281,13 @@ def test_counts_are_nonnegative_integers(validator, rich_report, key, bad):
         (("models", 0, "on_schema_change"), False),
         (("models", 0, "safety"), 1),
         (("models", 0, "acknowledged"), "true"),
+        (("models", 0, "own_safety"), 1),
+        (("models", 0, "own_waived"), "false"),
         (("models", 0, "columns_removed", 0), 1),
         (("models", 0, "operations", 0, "column"), []),
         (("models", 0, "downstream_impacts", 0, "risk"), None),
+        (("models", 0, "downstream_impacts", 0, "waived"), 1),
+        (("models", 0, "downstream_impacts", 0, "waiver_reason"), None),
         (("models", 0, "downstream_exposures", 0, "owner"), {}),
         (("baseline_problem",), None),
         (("analysis",), None),

@@ -308,7 +308,8 @@ def findings_from_predictions(
         ):
             raise ValueError("invalid downstream impacts")
         source = resources.resolve(pred.model_name)
-        for op in pred.operations or [DDLOperation("")]:
+        operations = [op for op in pred.operations if not op.informational]
+        for op in operations or [DDLOperation("")]:
             code = _operation_code(op.operation) if op.operation else "ddl.verdict"
             uncertain = code in {
                 "ddl.review_required",

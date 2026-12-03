@@ -157,6 +157,8 @@
         "columns_added": {"$ref": "#/$defs/strings"},
         "columns_removed": {"$ref": "#/$defs/strings"},
         "acknowledged": {"type": "boolean"},
+        "own_safety": {"type": "string"},
+        "own_waived": {"type": "boolean"},
         "downstream": {"$ref": "#/$defs/strings"},
         "downstream_impacts": {"type": "array", "items": {"$ref": "#/$defs/impact"}},
         "downstream_exposures": {"type": "array", "items": {"$ref": "#/$defs/exposure"}}
@@ -178,7 +180,9 @@
       "properties": {
         "model_name": {"type": "string"},
         "risk": {"type": "string", "description": "Open vocabulary. Unknown risks require review."},
-        "reason": {"type": "string"}
+        "reason": {"type": "string"},
+        "waived": {"type": "boolean"},
+        "waiver_reason": {"type": "string"}
       }
     },
     "exposure": {
