@@ -119,6 +119,11 @@ replacement remains safe when the rule is safe, even with unknown columns.
 An explicit unknown/conservative evidence entry still requires review for these
 rules; input refusals remain separate facts and are never erased.
 
+When DDL behavior is unknown, a projection change stays in `columns_added`
+or `columns_removed` on the review finding. The legacy operation list also
+shows the changed columns. Canonical `ddl.add_column` and `ddl.drop_column`
+identify predicted DDL.
+
 ### Handoff to #254's CLI evidence producer
 
 The CLI's raw predictions and exit policy are unchanged by this module. The
