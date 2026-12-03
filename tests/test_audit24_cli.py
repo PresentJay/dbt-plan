@@ -131,9 +131,12 @@ def test_python_is_not_missing_sql(tmp_path, capsys, changed):
     if changed:
         m["nodes"]["model.bookshop.py_orders"]["raw_code"] = 'return df.drop("tax")'
     save(tmp_path, m)
+    ts = 1_700_000_000
+    for rel in ("target/compiled/bookshop/models/orders.sql", "target/manifest.json"):
+        os.utime(tmp_path / rel, (ts, ts))
     code, out = check(tmp_path, capsys)
     assert out.get("uncompiled_models", []) == []
-    assert code == (2 if changed else 0)
+    assert code == (2 if changed else 0), out
     if changed:
         assert "Python" in json.dumps(out)
 
