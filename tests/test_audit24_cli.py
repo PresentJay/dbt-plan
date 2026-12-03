@@ -84,16 +84,18 @@ def test_one_sided_cast_change(tmp_path, capsys, before, after):
     assert "TYPE CHANGED" in json.dumps(out)
 
 
-def test_snapshot_change_from_manifests(tmp_path, capsys):
+@pytest.mark.parametrize("changed_field", ["raw_code", "compiled_code"])
+def test_snapshot_change_from_manifests(tmp_path, capsys, changed_field):
     m = project(tmp_path, after="select 1 as id, 2 as tax")
     m["nodes"]["snapshot.bookshop.history"] = {
         "name": "history",
         "resource_type": "snapshot",
         "raw_code": "select id, tax from orders",
+        "compiled_code": "select id, tax from orders",
         "config": {"materialized": "snapshot", "check_cols": ["tax"]},
     }
     save(tmp_path, m, True)
-    m["nodes"]["snapshot.bookshop.history"]["raw_code"] = "select id from orders"
+    m["nodes"]["snapshot.bookshop.history"][changed_field] = "select id from orders"
     save(tmp_path, m)
     code, out = check(tmp_path, capsys)
     assert code == 2 and "history" in json.dumps(out)

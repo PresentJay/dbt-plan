@@ -507,8 +507,11 @@ def columns_read_by_relation(
 
     sql = sql.lstrip("\ufeff")
     try:
+        tree = sqlglot.parse_one(sql, dialect=dialect)
+        if any(_star_is_modified(star) for star in tree.find_all(exp.Star)):
+            return None  # EXCLUDE and other modifiers can require a dropped column by name.
         tree = qualify(
-            sqlglot.parse_one(sql, dialect=dialect),
+            tree,
             schema=schema,
             dialect=dialect,
             expand_stars=False,

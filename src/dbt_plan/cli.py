@@ -1576,6 +1576,8 @@ def _do_check(args: argparse.Namespace) -> int:
         old_node = base_node_index.get(name)
         old = (base_manifest or {}).get("nodes", {}).get(old_node.node_id, {}) if old_node else {}
         fields = (*metadata_fields, "raw_code") if name in non_sql_names else metadata_fields
+        if node.node_id.startswith("snapshot."):
+            fields += ("compiled_code",)
         if old_node and all(raw.get(k) == old.get(k) for k in fields):
             continue
         # Ordinary new SQL models already have a file diff; missing SQL is a refusal.
@@ -1967,7 +1969,11 @@ def _do_check(args: argparse.Namespace) -> int:
             contract_casts = None
             if node.contract_enforced and node.column_types:
                 contract_casts = (
-                    extract_cast_types(current_sql, dialect=dialect) if current_sql else None
+                    extract_cast_types(
+                        current_sql, dialect=dialect, table_columns=current_table_columns
+                    )
+                    if current_sql
+                    else None
                 )
             prediction = apply_contract(
                 prediction, node, sql_current_cols, contract_casts, dialect
@@ -2060,9 +2066,17 @@ def _do_check(args: argparse.Namespace) -> int:
             "view",
             "ephemeral",
         ):
-            base_casts = extract_cast_types(base_sql, dialect=dialect) if base_sql else None
+            base_casts = (
+                extract_cast_types(base_sql, dialect=dialect, table_columns=base_table_columns)
+                if base_sql
+                else None
+            )
             current_casts = (
-                extract_cast_types(current_sql, dialect=dialect) if current_sql else None
+                extract_cast_types(
+                    current_sql, dialect=dialect, table_columns=current_table_columns
+                )
+                if current_sql
+                else None
             )
             if base_casts is not None and current_casts is not None:
                 type_ops = [
@@ -2209,7 +2223,9 @@ def _do_check(args: argparse.Namespace) -> int:
                 ),
                 dependent,
                 columns,
-                extract_cast_types(sql, dialect=dialect) if sql else None,
+                extract_cast_types(sql, dialect=dialect, table_columns=current_table_columns)
+                if sql
+                else None,
                 dialect,
             )
             if contract.safety != Safety.SAFE:

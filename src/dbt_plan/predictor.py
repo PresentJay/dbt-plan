@@ -1117,14 +1117,16 @@ def apply_contract(
         *(f"{col} missing in contract" for col in sorted(produced - declared)),
         *_contract_type_mismatches(node, current_casts or {}, dialect),
     ]
-    if not violations:
+    operations = [DDLOperation(f"CONTRACT VIOLATION: {v}") for v in violations]
+    if len(current_columns) != len(produced):
+        operations.append(
+            DDLOperation("REVIEW REQUIRED (contract enforced, duplicate column names in SQL)")
+        )
+    if not operations:
         return prediction
 
     return replace(
         prediction,
         safety=worst_safety([prediction.safety, Safety.WARNING]),
-        operations=[
-            *(DDLOperation(f"CONTRACT VIOLATION: {v}") for v in violations),
-            *prediction.operations,
-        ],
+        operations=[*operations, *prediction.operations],
     )

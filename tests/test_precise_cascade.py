@@ -89,6 +89,8 @@ class TestItRefusesRatherThanGuesses:
             ("SELECT FROM WHERE (((", "will not parse"),
             ("WITH s AS (SELECT * FROM raw.unknown) SELECT customer_id FROM s", "unattributable"),
             ("SELECT no_such_column FROM stg_orders", "not in the schema"),
+            ("SELECT * EXCLUDE(customer_id) FROM stg_orders", "the excluded column must exist"),
+            ("SELECT o.* EXCLUDE(customer_id) FROM stg_orders o", "qualified star modifier"),
         ],
     )
     def test_it_returns_none(self, sql, why):
