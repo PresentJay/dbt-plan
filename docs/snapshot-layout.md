@@ -21,7 +21,8 @@ contents, compilation freshness, or the safety of a change.
 When the provenance file or its `layout_version` field is absent, `check` keeps
 the existing directory-based compatibility handling:
 
-- Project root: `compiled/models/staging/orders.sql`.
+- Project root: `compiled/models/staging/orders.sql`. When the baseline
+  manifest lists model paths, use those paths to recognize this layout.
 - Older model root: `compiled/staging/orders.sql`.
 - The historical direct baseline form, such as `base/orders.sql`, also works.
 
