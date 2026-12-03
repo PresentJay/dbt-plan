@@ -7,8 +7,11 @@ and documents structural concerns about git stash and compile failure handling.
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from dbt_plan.cli import _do_run
 
@@ -863,6 +866,7 @@ class TestStashPushFailureHalts:
         assert pops == [], "must not pop a stash entry it did not create"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell wrapper regression")
 @patch("dbt_plan.config.Config.load")
 def test_version_failure_preserves_diagnostics_and_stops_before_git(
     mock_config_load, tmp_path, capsys
