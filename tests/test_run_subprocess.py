@@ -167,10 +167,12 @@ class TestVersionCheckLogic:
 
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
-    def test_version_check_nonzero_treated_as_not_found(self, mock_config_load, mock_run):
+    def test_version_check_nonzero_treated_as_not_found(
+        self, mock_config_load, mock_run, tmp_path
+    ):
         """A valid command returning exit code 1 for --version is rejected."""
         mock_config_load.return_value = _mock_config("mycli compile")
-        args = _make_run_args("/tmp/fake", compile_command="mycli compile")
+        args = _make_run_args(str(tmp_path), compile_command="mycli compile")
 
         # --version call returns non-zero
         version_result = MagicMock()
