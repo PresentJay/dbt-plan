@@ -180,6 +180,20 @@ def test_stats_normalized_model_paths(tmp_path, capsys, declared):
     assert "Model SQL present: 1/1" in text
 
 
+def test_stats_finds_model_sql_with_relocated_manifest(tmp_path, capsys):
+    nid, node = _model_node("orders")
+    node.update(path="orders.sql", original_file_path="custom models/orders.sql")
+    _write_stats_project(tmp_path, {nid: node}, {"custom models/orders.sql": "select 1 as id"})
+    override = (tmp_path / "target" / "manifest.json").rename(tmp_path / "relocated input.json")
+
+    args = _make_args(str(tmp_path), manifest=str(override))
+    args.format = "json"
+    _do_stats(args)
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["model_sql"]["compiled"] == 1
+    assert report["details"]["missing_model_sql"] == []
+
+
 @pytest.mark.parametrize("version_first", [False, True])
 def test_stats_alias_collision_keeps_each_model_identity(tmp_path, capsys, version_first):
     nid, versioned = _model_node("orders", materialization="view")

@@ -73,7 +73,9 @@ class CompiledLayout(NamedTuple):
     model_dirs: tuple[str, ...]  # its `model-paths`, as written on disk
 
 
-def _manifest_layout(target_dir: Path) -> tuple[str | None, tuple[str, ...]]:
+def _manifest_layout(
+    target_dir: Path, *, manifest_path: Path | None = None
+) -> tuple[str | None, tuple[str, ...]]:
     """The project that produced this target/, and the directories its models live in.
 
     `model-paths` is configurable in `dbt_project.yml` and is not always `models`;
@@ -87,8 +89,9 @@ def _manifest_layout(target_dir: Path) -> tuple[str | None, tuple[str, ...]]:
     models out of the index. The two sides of dbt-plan should agree on which
     project is yours.
     """
+    manifest_path = manifest_path or target_dir / "manifest.json"
     try:
-        with (target_dir / "manifest.json").open("r", encoding="utf-8") as f:
+        with manifest_path.open("r", encoding="utf-8") as f:
             manifest = json.load(f)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None, ()
@@ -100,7 +103,7 @@ def _manifest_layout(target_dir: Path) -> tuple[str | None, tuple[str, ...]]:
         or any(not isinstance(node, dict) for node in manifest.get("nodes", {}).values())
     ):
         raise ValueError(
-            f"Invalid manifest layout metadata in {target_dir / 'manifest.json'}. "
+            f"Invalid manifest layout metadata in {manifest_path}. "
             "Run 'dbt compile' and 'dbt-plan snapshot' again."
         )
     metadata = manifest.get("metadata") or {}
@@ -321,7 +324,9 @@ def _provenance_problems(
     return problems
 
 
-def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
+def _find_compiled_dir(
+    target_dir: Path, *, manifest_path: Path | None = None
+) -> CompiledLayout | None:
     """The directory dbt compiled this project into, and its model subdirectories.
 
     Supports two dbt layouts:
@@ -335,10 +340,13 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     dbt compiles every installed package into its own directory here, so a project
     depending on a package that ships models has several. The root project is
     identified from the manifest; only a genuinely undecidable case raises.
+    A manifest override changes the lookup metadata, while compiled SQL stays
+    under target_dir.
     """
     compiled = target_dir / "compiled"
+    manifest_path = manifest_path or target_dir / "manifest.json"
     try:
-        raw = json.loads((target_dir / "manifest.json").read_text(encoding="utf-8"))
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
         project = (raw.get("metadata") or {}).get("project_name")
         resources = [
             node
@@ -361,7 +369,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     if not compiled.exists():
         return None
 
-    root_project, model_dirs = _manifest_layout(target_dir)
+    root_project, model_dirs = _manifest_layout(target_dir, manifest_path=manifest_path)
     # An unreadable manifest, or one with no models: fall back to dbt's default
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
@@ -390,7 +398,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
         # inside that project's target/, so passing it changes nothing.
         raise ValueError(
             f"Multiple dbt projects found in {compiled}: {project_names}. "
-            f"Could not tell which is yours: {target_dir / 'manifest.json'} "
+            f"Could not tell which is yours: {manifest_path} "
             + (
                 f"names project '{root_project}', which is not among them."
                 if root_project
@@ -697,7 +705,7 @@ def _do_stats(args: argparse.Namespace) -> None:
     # counted here as unanalysable, and the advice printed underneath -- "add
     # column docs to resolve" -- was wrong for exactly those models.
     try:
-        found = _find_compiled_dir(target_dir)
+        found = _find_compiled_dir(target_dir, manifest_path=manifest_path)
     except ValueError:
         found = None
     compiled_dir, model_dirs = found if found else (None, ())
@@ -1441,7 +1449,7 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # Resolve compiled SQL directories
     try:
-        found = _find_compiled_dir(target_dir)
+        found = _find_compiled_dir(target_dir, manifest_path=manifest_path)
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return ERROR_EXIT_CODE
@@ -1461,18 +1469,17 @@ def _do_check(args: argparse.Namespace) -> int:
         print("Baseline snapshot layout: legacy/unversioned (not verified).", file=sys.stderr)
     _log(f"Base compiled: {base_compiled} (model dirs: {base_model_dirs or 'legacy layout'})")
     _log(f"Current compiled: {current_compiled} (model dirs: {', '.join(model_dirs)})")
+    if not manifest_path.exists() and (args.manifest or current_compiled is not None):
+        print(
+            f"Error: manifest.json not found: {manifest_path}\n"
+            "Run 'dbt compile' to generate it, or use --manifest to specify a custom path.",
+            file=sys.stderr,
+        )
+        return ERROR_EXIT_CODE
     if current_compiled is None:
         print(
             f"Error: No compiled SQL found in {target_dir}. "
             "Run 'dbt compile' first to generate compiled SQL there.",
-            file=sys.stderr,
-        )
-        return ERROR_EXIT_CODE
-
-    if not manifest_path.exists():
-        print(
-            f"Error: manifest.json not found: {manifest_path}\n"
-            "Run 'dbt compile' to generate it, or use --manifest to specify a custom path.",
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
