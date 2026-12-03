@@ -7,8 +7,11 @@ and documents structural concerns about git stash and compile failure handling.
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from dbt_plan.cli import _do_run
 
@@ -861,3 +864,22 @@ class TestStashPushFailureHalts:
             c for c in call_sequence if isinstance(c, list) and c[:3] == ["git", "stash", "pop"]
         ]
         assert pops == [], "must not pop a stash entry it did not create"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell wrapper regression")
+@patch("dbt_plan.config.Config.load")
+def test_version_failure_preserves_diagnostics_and_stops_before_git(
+    mock_config_load, tmp_path, capsys
+):
+    wrapper = tmp_path / "compiler"
+    wrapper.write_text("#!/bin/sh\necho 'wrapper configuration is invalid' >&2\nexit 7\n")
+    wrapper.chmod(0o755)
+    mock_config_load.return_value = _mock_config(f"{wrapper} compile")
+    args = _make_run_args(str(tmp_path), compile_command=f"{wrapper} compile", format="json")
+    assert _do_run(args) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "exited with status 7" in captured.err
+    assert "wrapper configuration is invalid" in captured.err
+    assert "not found" not in captured.err
+    assert not (tmp_path / ".dbt-plan").exists()
