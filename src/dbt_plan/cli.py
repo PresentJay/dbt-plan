@@ -66,6 +66,18 @@ def _configure_output_streams() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
+def _flush_stdout() -> None:
+    try:
+        sys.stdout.flush()
+    except OSError as exc:
+        import os
+
+        # Python flushes buffered streams again at shutdown and can replace exit 3.
+        with open(os.devnull, "w", encoding="utf-8") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        raise OSError(f"could not write standard output: {exc}") from exc
+
+
 class CompiledLayout(NamedTuple):
     """Where this project's compiled SQL is, and which of it is models."""
 
@@ -1826,7 +1838,7 @@ def _do_check(args: argparse.Namespace) -> int:
         elif fmt == "github":
             print(format_github(empty))
         else:
-            print(format_text(empty, color=not no_color))
+            print(format_text(empty, color=False if no_color else None))
         return _exit_code_for(empty, config.warning_exit_code, config.fail_on)
 
     # 3. For each changed model: extract columns, predict DDL
@@ -2392,7 +2404,7 @@ def _do_check(args: argparse.Namespace) -> int:
     elif fmt == "github":
         print(format_github(check_result))
     else:
-        print(format_text(check_result, color=not no_color))
+        print(format_text(check_result, color=False if no_color else None))
 
     # 5. Exit code
     return _exit_code_for(check_result, config.warning_exit_code, config.fail_on)
@@ -2863,8 +2875,13 @@ def _do_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
+    executable = Path(compile_argv[0])
+    if not executable.is_absolute() and executable.name != compile_argv[0]:
+        compile_argv[0] = str((project_dir / executable).absolute())
     try:
-        result = subprocess.run([compile_argv[0], "--version"], capture_output=True)
+        result = subprocess.run(
+            [compile_argv[0], "--version"], capture_output=True, cwd=str(project_dir)
+        )
     except FileNotFoundError:
         result = None
     if result is None or result.returncode != 0:
@@ -3047,6 +3064,12 @@ def _main() -> None:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command")
+    acknowledge_help = (
+        "Comma-separated affected resource names to acknowledge. "
+        "Findings on other resources still count. "
+        "An empty value clears inherited acknowledgements. "
+        "Also settable via DBT_PLAN_ACKNOWLEDGE or acknowledge_models in .dbt-plan.yml."
+    )
 
     # snapshot
     snap = subparsers.add_parser("snapshot", help="Save current compiled state as baseline")
@@ -3105,11 +3128,7 @@ def _main() -> None:
         "--acknowledge",
         default=None,
         metavar="MODELS",
-        help=(
-            "Comma-separated models whose destructive change has been reviewed. "
-            "They are still reported, but stop failing the build. "
-            "Also settable via DBT_PLAN_ACKNOWLEDGE or acknowledge_models in .dbt-plan.yml"
-        ),
+        help=acknowledge_help,
     )
     check.add_argument(
         "-v",
@@ -3184,7 +3203,9 @@ def _main() -> None:
     )
     run_cmd.add_argument("--project-dir", default=".", help="dbt project directory (default: .)")
     run_cmd.add_argument(
-        "--target-dir", default="target", help="dbt target directory (default: target)"
+        "--target-dir",
+        default="target",
+        help="Output directory produced by the compile command (default: target)",
     )
     run_cmd.add_argument(
         "--format",
@@ -3196,7 +3217,7 @@ def _main() -> None:
         "--no-color",
         action="store_true",
         default=False,
-        help="Disable colored output",
+        help="Disable colored output (auto-disabled when piped)",
     )
     run_cmd.add_argument(
         "--against",
@@ -3228,11 +3249,7 @@ def _main() -> None:
         "--acknowledge",
         default=None,
         metavar="MODELS",
-        help=(
-            "Comma-separated models whose destructive change has been reviewed. "
-            "They are still reported, but stop failing the build. "
-            "Also settable via DBT_PLAN_ACKNOWLEDGE or acknowledge_models in .dbt-plan.yml"
-        ),
+        help=acknowledge_help,
     )
     run_cmd.add_argument(
         "-v",
@@ -3250,7 +3267,7 @@ def _main() -> None:
         "--compile-command",
         default=None,
         help="Command to compile dbt project (default: 'dbt compile'). "
-        "Examples: 'uv run dbt compile', 'poetry run dbt compile'",
+        "Relative executable paths start in --project-dir.",
     )
 
     args = parser.parse_args()
@@ -3284,7 +3301,10 @@ def main() -> None:
     managers in run unwind before this boundary, preserving recovery behavior.
     """
     try:
-        _main()
+        try:
+            _main()
+        finally:
+            _flush_stdout()
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(ERROR_EXIT_CODE)

@@ -1572,6 +1572,10 @@ class TestMainDispatch:
         assert "--manifest" in check_help
         assert "--base-dir" not in run_help
         assert "--manifest" not in run_help
+        for help_text in (check_help, run_help):
+            normalized = " ".join(help_text.split())
+            assert "Findings on other resources still count." in normalized
+            assert "An empty value clears inherited acknowledgements." in normalized
 
     def test_no_subcommand_exits_zero(self):
         """Running dbt-plan with no subcommand exits with code 0."""
