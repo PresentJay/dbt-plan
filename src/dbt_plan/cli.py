@@ -1376,6 +1376,7 @@ def _do_check(args: argparse.Namespace) -> int:
         apply_contract,
         attach_downstream_exposures,
         predict_ddl,
+        worst_safety,
     )
 
     project_dir = Path(args.project_dir)
@@ -1521,6 +1522,13 @@ def _do_check(args: argparse.Namespace) -> int:
     base_node_index = build_node_index(base_manifest) if base_manifest else {}
     node_id_index = build_model_id_index(manifest)
     base_node_id_index = build_model_id_index(base_manifest) if base_manifest else {}
+    reenabled_incrementals = {
+        nid
+        for nid in (base_manifest or {}).get("disabled_model_ids", ())
+        if nid not in base_node_id_index
+        and nid in node_id_index
+        and node_id_index[nid].materialization == "incremental"
+    }
     # Index keys include version aliases; only node.name identifies a compiled file.
     model_names = {node.name for node in node_index.values()}
     base_model_names = {node.name for node in base_node_index.values()}
@@ -1566,6 +1574,7 @@ def _do_check(args: argparse.Namespace) -> int:
         "database",
         "schema",
         "alias",
+        "relation_name",
         "columns",
         "language",
     )
@@ -1996,6 +2005,16 @@ def _do_check(args: argparse.Namespace) -> int:
                     )
                     config_safety = Safety.WARNING
 
+            old_relation = base_raw.get("relation_name")
+            new_relation = raw_node.get("relation_name")
+            if not extra_ops and old_relation and new_relation and old_relation != new_relation:
+                extra_ops.append(
+                    DDLOperation(
+                        f"RELATION CHANGED (relation_name): {old_relation} -> {new_relation}"
+                    )
+                )
+                config_safety = Safety.WARNING
+
             if base_node.materialization != node.materialization:
                 extra_ops.append(
                     DDLOperation(
@@ -2129,6 +2148,17 @@ def _do_check(args: argparse.Namespace) -> int:
             )
             _log("  Verdict rests on manifest columns -- escalated to review required")
 
+        if node.node_id in reenabled_incrementals:
+            prediction = _replace(
+                prediction,
+                safety=worst_safety([prediction.safety, Safety.WARNING]),
+                operations=[
+                    DDLOperation(
+                        "REVIEW REQUIRED (re-enabled incremental model may reuse an existing table)"
+                    ),
+                    *prediction.operations,
+                ],
+            )
         predictions.append(prediction)
         model_node_ids[diff.model_name] = node.node_id
         model_cols[diff.model_name] = (base_cols, current_cols)
@@ -2314,7 +2344,11 @@ def _do_check(args: argparse.Namespace) -> int:
             )
         ):
             uid = fact.source.unique_id
-            evidence[(uid, uid, fact.rule_code)] = column_evidence[fact.source.name]
+            evidence[(uid, uid, fact.rule_code)] = (
+                Evidence("manifest", "unknown", "baseline_model_disabled")
+                if uid in reenabled_incrementals and fact.rule_code == "ddl.review_required"
+                else column_evidence[fact.source.name]
+            )
     check_result.findings = findings_from_result(
         fact_result, manifest, base_manifest=base_manifest, evidence=evidence
     )

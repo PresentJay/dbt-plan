@@ -155,6 +155,12 @@ class TestLoadManifest:
         assert result["child_map"] == {}
         assert result["metadata"] == {}
 
+    def test_unrecognized_disabled_section_does_not_prevent_loading_nodes(self, tmp_path):
+        path = tmp_path / "manifest.json"
+        nodes = {"model.p.m": {"name": "m"}}
+        path.write_text(json.dumps({"nodes": nodes, "disabled": 1}))
+        assert load_manifest(path)["nodes"] == nodes
+
 
 class TestBuildNodeIndex:
     def test_builds_index_from_model_nodes(self):

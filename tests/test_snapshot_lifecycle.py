@@ -541,3 +541,32 @@ class TestModelRenamed:
         result = json.loads(captured.out)
 
         assert result["summary"]["total"] == 2
+
+
+def test_reenabled_incremental_may_reuse_a_table(tmp_path, capsys):
+    incremental = {"materialized": "incremental", "on_schema_change": "sync_all_columns"}
+    baseline = _minimal_manifest({"anchor": {}})
+    baseline["disabled"] = {
+        "model.my_project.orders": [{"name": "orders", "config": {"enabled": False}}],
+        "model.other.books": [{"name": "books", "config": {"enabled": False}}],
+    }
+    sql = {"anchor": "SELECT 1 AS id"}
+    _setup_target(tmp_path, sql, baseline)
+    _do_snapshot(_snapshot_args(tmp_path))
+    capsys.readouterr()
+
+    current = _minimal_manifest({"anchor": {}, "orders": incremental, "books": incremental})
+    _setup_target(
+        tmp_path, {**sql, "orders": "SELECT 1 AS id", "books": "SELECT 2 AS id"}, current
+    )
+    args = _check_args(tmp_path)
+    args.fail_on = "warning"
+    assert _do_check(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    models = {model["model_name"]: model for model in report["models"]}
+    assert models["books"]["safety"] == "safe"
+    assert models["orders"]["safety"] == "warning"
+    assert models["orders"]["columns_removed"] == []
+    review = next(f for f in report["findings"] if f["rule_code"] == "ddl.review_required")
+    assert "re-enabled" in review["message"]
+    assert review["evidence"]["state"] == "unknown"
