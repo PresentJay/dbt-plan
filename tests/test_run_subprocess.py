@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import argparse
 import shlex
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from dbt_plan.cli import _do_run
 
@@ -178,7 +181,9 @@ class TestVersionCheckLogic:
         assert exit_code == 3
 
         # Verify it tried the --version check
-        mock_run.assert_called_once_with(["mycli", "--version"], capture_output=True)
+        mock_run.assert_called_once_with(
+            ["mycli", "--version"], capture_output=True, cwd=args.project_dir
+        )
 
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
@@ -715,6 +720,29 @@ class TestFullRunStructure:
             )
             assert match is not None, f"{command} not called after the ones before it"
             remaining = remaining[match + 1 :]
+
+    @pytest.mark.parametrize("executable", ["./dbt", "tools/dbt"])
+    def test_project_relative_compiler_is_used_for_preflight_and_compile(
+        self, tmp_path, executable
+    ):
+        project = tmp_path / "dbt project"
+        args = _make_run_args(str(project), compile_command=f"{executable} compile")
+        absolute = str(project / Path(executable))
+        result = MagicMock(returncode=0, stdout="", stderr="")
+        with (
+            patch("subprocess.run", return_value=result) as run,
+            patch("dbt_plan.cli._do_snapshot"),
+            patch("dbt_plan.cli._do_check", return_value=0),
+        ):
+            assert _do_run(args) == 0
+
+        compiler_calls = [call for call in run.call_args_list if call.args[0][0] != "git"]
+        assert [call.args[0] for call in compiler_calls] == [
+            [absolute, "--version"],
+            [absolute, "compile"],
+            [absolute, "compile"],
+        ]
+        assert all(call.kwargs["cwd"] == str(project) for call in compiler_calls)
 
     @patch("dbt_plan.cli._do_check")
     @patch("dbt_plan.cli._do_snapshot")
