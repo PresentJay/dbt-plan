@@ -13,6 +13,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   silently falling back to the project format. The warning names the variable
   and the available values (`text`, `github`, `json`); precedence, fallback
   and JSON stdout are unchanged. (#350)
+- Report SQL and manifest changes that could previously pass unnoticed, including
+  ambiguous DuckDB output names, changes to enforced contracts and snapshots,
+  and broken downstream reads and unit tests. (#326, #328, #331, #333, #336)
+- Retain destructive findings when selecting through deleted models, using a
+  versioned alias, or repeating `--select`. Check related inputs for stale SQL.
+  (#339, #362)
+- Preserve the saved baseline on an interrupted snapshot and recognize relocated
+  legacy baselines. Protect pending Git operations and local files during `run`.
+  (#343, #349)
+- Resolve relative Windows manifest paths across platforms, recognize `.SQL`,
+  and compare source checksums with their original line endings. (#378)
+- Keep raw findings and exit policy distinct in JSON, CI and MCP. The Action
+  uses a separate report file for each invocation. MCP preserves warnings when
+  custom exit codes overlap with destructive codes and stops the plan subprocess
+  when the request is cancelled. (#362, #366, #367, #372)
+- Link package descriptions to the repository docs and show how to install the
+  MCP extra when `dbt-plan-mcp` needs it. (#387)
+
+### Changed
+
+- Reuse parsed layouts, relation indexes and shared downstream contract checks.
+  (#374)
+- Verify release tags point to commits in `main` history before building for
+  publication.
+
+### Upgrade notes
+
+- An explicitly empty ignore or acknowledgement setting clears the lower-priority
+  list. Correct duplicate policy keys before running a check. (#351)
+- Piped text is uncolored by default. A failed stdout write exits 3, and relative
+  compile executables resolve from the project directory. (#353)
+- The Action and generated workflow normalize a warning code of 1 to 2 so the gate
+  can distinguish it from a destructive finding. Direct CLI calls retain the
+  configured code. Pin the Action ref and Python package version separately.
+  (#366, #367)
+- When using 0.18.6, combine selections in one comma-separated `--select` flag.
+  Repeated flags keep only the last value in that release. (#339)
+- Old unversioned snapshots report unrecorded integrity. For a hashed baseline,
+  recompile the intended baseline revision and take a fresh snapshot.
 
 ## [0.18.6] - 2026-11-03
 
