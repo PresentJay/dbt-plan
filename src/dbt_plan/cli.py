@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 from dbt_plan.config import ConfigError
 from dbt_plan.formatter import CheckResult, format_github, format_json, format_text
-from dbt_plan.snapshot_layout import manifest_path_root
+from dbt_plan.snapshot_layout import SnapshotLayoutError, manifest_path_root
 
 ERROR_EXIT_CODE = 3
 
@@ -295,7 +295,9 @@ def _provenance_problems(
                 if not path.resolve().is_relative_to(root):
                     continue
                 try:
-                    content = path.read_text(encoding="utf-8")
+                    # dbt records the source with its original line endings.
+                    with path.open("r", encoding="utf-8", newline="") as stream:
+                        content = stream.read()
                 except (OSError, UnicodeError):
                     problems.append(filename)
                     continue
@@ -421,8 +423,8 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
 def _do_snapshot(args: argparse.Namespace) -> None:
     """Save current compiled state as baseline (compiled SQL + manifest)."""
     from dbt_plan.diff import iter_model_sql
-    from dbt_plan.manifest import build_model_id_index
-    from dbt_plan.snapshot_layout import LAYOUT_VERSION, SnapshotLayoutError, read_snapshot_layout
+    from dbt_plan.manifest import build_model_id_index, normalize_manifest_paths
+    from dbt_plan.snapshot_layout import LAYOUT_VERSION, read_snapshot_layout
     from dbt_plan.snapshot_store import staged_snapshot
 
     project_dir = Path(args.project_dir)
@@ -495,6 +497,7 @@ def _do_snapshot(args: argparse.Namespace) -> None:
             )
             _, staged_model_dirs = _manifest_layout(stage)
             layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            normalize_manifest_paths(manifest)
             stale = _mismatched_baseline_models(
                 manifest,
                 build_model_id_index(manifest),
@@ -568,13 +571,14 @@ def _gitignore_snapshots(project_dir: Path) -> None:
     banner = "# dbt-plan snapshots (ephemeral, do not commit)"
     try:
         if gitignore.exists():
-            content = gitignore.read_text(encoding="utf-8")
-            if SNAPSHOT_DIR in content:
+            content = gitignore.read_bytes()
+            if SNAPSHOT_DIR.encode("ascii") in content:
                 return
-            with gitignore.open("a", encoding="utf-8") as f:
-                if content and not content.endswith("\n"):
-                    f.write("\n")
-                f.write(f"\n{banner}\n{SNAPSHOT_DIR}\n")
+            newline = b"\r\n" if b"\r\n" in content else b"\n"
+            with gitignore.open("ab") as f:
+                if content and not content.endswith(b"\n"):
+                    f.write(newline)
+                f.write(f"\n{banner}\n{SNAPSHOT_DIR}\n".encode("ascii").replace(b"\n", newline))
             print(f"Added {SNAPSHOT_DIR} to .gitignore")
         else:
             gitignore.write_text(f"{banner}\n{SNAPSHOT_DIR}\n", encoding="utf-8")
@@ -645,7 +649,7 @@ def _model_sql_inputs(manifest, model_nodes, project_dir, target_dir, compiled_d
             if Path(declared).suffix == ".py":
                 manifest_only.append(node_id)
                 continue
-            if Path(declared).suffix != ".sql" or (
+            if Path(declared).suffix.lower() != ".sql" or (
                 project_dir / declared
             ).resolve().is_relative_to(target_dir.resolve()):
                 unclassified.append(node_id)
@@ -688,6 +692,9 @@ def _do_stats(args: argparse.Namespace) -> None:
 
     try:
         manifest = load_manifest(manifest_path)
+    except SnapshotLayoutError as e:
+        print(f"Error: Invalid stats model input: {e}", file=sys.stderr)
+        sys.exit(ERROR_EXIT_CODE)
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         print(f"Error: Could not parse manifest.json: {e}", file=sys.stderr)
         sys.exit(ERROR_EXIT_CODE)
@@ -1504,6 +1511,9 @@ def _do_check(args: argparse.Namespace) -> int:
     # 2. Load manifests (current + base for removed model fallback)
     try:
         manifest = load_manifest(manifest_path)
+    except SnapshotLayoutError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return ERROR_EXIT_CODE
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         # JSONDecodeError: invalid JSON; OSError: file I/O error;
         # UnicodeDecodeError: non-UTF-8 file (not a subclass of OSError)
@@ -1516,6 +1526,9 @@ def _do_check(args: argparse.Namespace) -> int:
     if base_manifest_path.exists():
         try:
             base_manifest = load_manifest(base_manifest_path)
+        except SnapshotLayoutError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return ERROR_EXIT_CODE
         except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             # A manifest that exists and will not parse is a corrupted snapshot:
             # it is not the revision it claims to be, and walking past it in

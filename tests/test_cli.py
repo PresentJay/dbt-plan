@@ -1216,6 +1216,22 @@ class TestInit:
         assert "node_modules/" in content
         assert ".dbt-plan/" in content
 
+    def test_appends_to_gitignore_without_decoding_existing_bytes(self, tmp_path):
+        import argparse
+
+        from dbt_plan.cli import _do_init
+
+        gitignore = tmp_path / ".gitignore"
+        original = b"# caf\xe9\r\ntarget/"
+        gitignore.write_bytes(original)
+
+        _do_init(argparse.Namespace(project_dir=str(tmp_path)))
+
+        updated = gitignore.read_bytes()
+        assert updated.startswith(original)
+        assert b"\r\ntarget/\r\n" in updated
+        assert updated.endswith(b".dbt-plan/\r\n")
+
     def test_skips_gitignore_if_entry_exists(self, tmp_path, capsys):
         """init does not duplicate .dbt-plan/ in .gitignore."""
         import argparse
