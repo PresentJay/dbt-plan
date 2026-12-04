@@ -85,9 +85,10 @@ def test_one_sided_cast_change(tmp_path, capsys, before, after):
 
 
 def test_changed_relation_quoting_with_identical_sql(tmp_path, capsys):
-    manifest = project(tmp_path, after="select 1 as id, 2 as tax")
+    sql = "select 1 as id, 2 as tax"
+    manifest = project(tmp_path, before=sql, after=sql)
     node = manifest["nodes"]["model.bookshop.orders"]
-    node.update(alias="order-books", relation_name='"main"."order-books"')
+    node.update(alias="order-books", relation_name='"main"."order-books"', compiled_code=sql)
     save(tmp_path, manifest, base=True)
     save(tmp_path, manifest)
     assert check(tmp_path, capsys)[0] == 0

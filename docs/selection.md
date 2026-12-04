@@ -11,6 +11,9 @@ analysis. Supply a model name with one optional `+` at either end:
 | `+orders+` | That model, its upstream models, and its downstream models |
 | `orders,customers` or `-s orders -s customers` | The **union** of both selections |
 
+In the published 0.18.6 package, repeating `--select` keeps the last value.
+On that version, use one comma-separated `--select` to combine selections.
+
 Use letters, digits, underscores or hyphens in model names. Whitespace around
 comma-separated terms is ignored. Commas mean union in dbt-plan; dbt's
 [selector intersection](https://docs.getdbt.com/reference/node-selection/set-operators)

@@ -172,6 +172,12 @@ command line. In the config file, `no_color` and `verbose` accept a boolean
 spelling directly (`true` / `1` / `yes`, and `false` / `0` / `no`,
 case-insensitive).
 
+## 이전 패키지 설정
+
+0.11.0부터 설정 파일의 `include_packages`는 경고만 표시하고, 환경 변수
+`DBT_PLAN_INCLUDE_PACKAGES`는 진단 없이 건너뜁니다. 이전 설정에서 두 항목을 제거하세요.
+[패키지 모델의 분석 범위](analysis-limits.md)
+
 ## Exit Codes
 
 | 기본 코드 | 판정 | 설명 | CI 동작 |
