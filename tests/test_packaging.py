@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
+import sqlglot
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
@@ -256,6 +259,16 @@ class TestPythonVersion:
             assert classifier in pyproject, f"Missing classifier: {classifier}"
 
 
+@requires_wheel
+def test_distribution_description_links_are_absolute() -> None:
+    with zipfile.ZipFile(_find_wheel()) as wheel:
+        metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/METADATA"))
+        description = wheel.read(metadata).decode("utf-8").split("\n\n", 1)[1]
+    links = re.findall(r"\[[^\]\n]+\]\(([^)\s]+)\)", description)
+    relative = [link for link in links if not link.startswith("#") and not urlsplit(link).scheme]
+    assert not relative, f"README links resolve on PyPI instead of the repository: {relative}"
+
+
 # ---------------------------------------------------------------------------
 # 7. CLI entry point
 # ---------------------------------------------------------------------------
@@ -279,6 +292,34 @@ class TestCLIEntryPoint:
         from dbt_plan.cli import main
 
         assert callable(main)
+
+    @requires_wheel
+    def test_mcp_entry_point_explains_missing_extra(self, tmp_path: Path) -> None:
+        shutil.copytree(
+            Path(sqlglot.__file__).parent,
+            tmp_path / "sqlglot",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        code = """
+import sys
+from importlib.metadata import distribution
+
+sys.path[:0] = sys.argv[1:]
+entry = next(ep for ep in distribution('dbt-plan').entry_points if ep.name == 'dbt-plan-mcp')
+entry.load()()
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code, str(_find_wheel()), str(tmp_path)],
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+        assert result.returncode == 1, result.stderr
+        assert result.stdout == ""
+        assert "dbt-plan[mcp]" in result.stderr
+        assert "Traceback" not in result.stderr
 
     def test_cli_version_flag(self) -> None:
         """CLI --version outputs the current version (tests dev install, not wheel)."""
