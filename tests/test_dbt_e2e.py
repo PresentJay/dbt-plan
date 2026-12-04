@@ -964,6 +964,70 @@ class TestARenamedModelPath:
         assert "DROP COLUMN  b" in result.stdout
         assert result.returncode == 1
 
+    def test_check_finds_model_paths_for_relocated_manifest(self, renamed_paths_project):
+        project = renamed_paths_project
+        _dbt_compile(project)
+        snapshot = _dbt_plan(["snapshot", "--project-dir", str(project)])
+        assert snapshot.returncode == 0, snapshot.stderr
+        (project / "extras" / "aux_thing.sql").write_text(
+            "{{ config(materialized='incremental', on_schema_change='sync_all_columns') }}\n"
+            "SELECT 1 AS a\n"
+        )
+        _dbt_compile(project)
+
+        check = ["check", "--project-dir", str(project), "--format", "json"]
+        default = _dbt_plan(check)
+        assert default.returncode == 1, default.stdout + default.stderr
+        default_models = json.loads(default.stdout)["models"]
+        assert default_models[0]["columns_removed"] == ["b"]
+
+        default_manifest = project / "target" / "manifest.json"
+        override = default_manifest.rename(project / "relocated input.json")
+        relocated = _dbt_plan([*check, "--manifest", str(override)])
+        assert relocated.returncode == 1, relocated.stdout + relocated.stderr
+        assert json.loads(relocated.stdout)["models"] == default_models
+        assert not default_manifest.exists()
+
+    def test_check_uses_matching_run_results_for_relocated_manifest(self, renamed_paths_project):
+        project = renamed_paths_project
+        _dbt_compile(project)
+        snapshot = _dbt_plan(["snapshot", "--project-dir", str(project)])
+        assert snapshot.returncode == 0, snapshot.stderr
+
+        target = project / "target"
+        manifest = target / "manifest.json"
+        target_results = target / "run_results.json"
+        report = json.loads(target_results.read_text(encoding="utf-8"))
+        failed = next(
+            row for row in report["results"] if row["unique_id"] == "model.renamed_paths.aux_thing"
+        )
+        failed["status"] = "error"
+        target_results.write_text(json.dumps(report), encoding="utf-8")
+
+        check = ["check", "--project-dir", str(project), "--format", "json"]
+        default = _dbt_plan(check)
+        assert default.returncode == 2, default.stdout + default.stderr
+        stale_sources = json.loads(default.stdout)["stale_sources"]
+        assert "extras/aux_thing.sql" in stale_sources
+
+        override = manifest.rename(project / "relocated input.json")
+        check.extend(["--manifest", str(override)])
+        relocated = _dbt_plan(check)
+        assert relocated.returncode == 2, relocated.stdout + relocated.stderr
+        assert json.loads(relocated.stdout)["stale_sources"] == stale_sources
+
+        sibling_results = target_results.rename(override.with_name("run_results.json"))
+        colocated = _dbt_plan(check)
+        assert colocated.returncode == 2, colocated.stdout + colocated.stderr
+        assert json.loads(colocated.stdout)["stale_sources"] == stale_sources
+
+        report["metadata"]["invocation_id"] = "older-invocation"
+        sibling_results.unlink()
+        target_results.write_text(json.dumps(report), encoding="utf-8")
+        outdated = _dbt_plan(check)
+        assert outdated.returncode == 0, outdated.stdout + outdated.stderr
+        assert json.loads(outdated.stdout)["stale_sources"] == []
+
     def test_a_snapshot_from_before_this_change_still_compares(self, renamed_paths_project):
         """Pre-0.14 snapshots were copied from inside the model directory.
 

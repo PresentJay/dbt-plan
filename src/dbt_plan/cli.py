@@ -99,16 +99,17 @@ def _manifest_layout(target_dir: Path) -> tuple[str | None, tuple[str, ...]]:
     models out of the index. The two sides of dbt-plan should agree on which
     project is yours.
     """
+    manifest_path = target_dir / "manifest.json"
     try:
-        with (target_dir / "manifest.json").open("r", encoding="utf-8") as f:
+        with manifest_path.open("r", encoding="utf-8") as f:
             manifest = json.load(f)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None, ()
-    return _manifest_layout_data(target_dir, manifest)
+    return _manifest_layout_data(manifest_path, manifest)
 
 
 def _manifest_layout_data(
-    target_dir: Path, manifest: object
+    manifest_path: Path, manifest: object
 ) -> tuple[str | None, tuple[str, ...]]:
     if (
         not isinstance(manifest, dict)
@@ -117,7 +118,7 @@ def _manifest_layout_data(
         or any(not isinstance(node, dict) for node in manifest.get("nodes", {}).values())
     ):
         raise ValueError(
-            f"Invalid manifest layout metadata in {target_dir / 'manifest.json'}. "
+            f"Invalid manifest layout metadata in {manifest_path}. "
             "Run 'dbt compile' and 'dbt-plan snapshot' again."
         )
     metadata = manifest.get("metadata") or {}
@@ -196,19 +197,23 @@ def _stale_sources(
     return sorted(newer)
 
 
-def _compilation_results(manifest_path: Path, manifest: dict) -> dict | None:
+def _compilation_results(manifest_path: Path, manifest: dict, target_dir: Path) -> dict | None:
     """Execution evidence is useful only for the manifest's own invocation."""
-    # run_results and manifest must belong to the same invocation; an old file
-    # is no evidence that the current compile completed any particular model.
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
-    try:
-        report = json.loads(
-            (manifest_path.parent / "run_results.json").read_text(encoding="utf-8")
-        )
-        if invocation and (report.get("metadata") or {}).get("invocation_id") == invocation:
-            return {r.get("unique_id"): r.get("status") for r in report.get("results", [])}
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
+    if not invocation:
+        return None
+    # A manifest override may move just the manifest, leaving the matching
+    # run results beside the compiled SQL in the target directory.
+    directories = [manifest_path.parent]
+    if target_dir != manifest_path.parent:
+        directories.append(target_dir)
+    for directory in directories:
+        try:
+            report = json.loads((directory / "run_results.json").read_text(encoding="utf-8"))
+            if (report.get("metadata") or {}).get("invocation_id") == invocation:
+                return {r.get("unique_id"): r.get("status") for r in report.get("results", [])}
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
     return None
 
 
@@ -268,7 +273,14 @@ def _mismatched_baseline_models(
 
 
 def _provenance_problems(
-    project_dir, manifest_path, manifest, base_manifest, node_index, compiled_paths, relevant_names
+    project_dir,
+    manifest_path,
+    manifest,
+    base_manifest,
+    node_index,
+    compiled_paths,
+    relevant_names,
+    results,
 ):
     """Refuse incomplete/currently invalid inputs using local manifest evidence."""
     from dbt_plan.manifest import snapshot_source_is_current
@@ -276,7 +288,6 @@ def _provenance_problems(
     problems = []
     root = project_dir.resolve()
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
-    results = _compilation_results(manifest_path, manifest)
     complete_compile = results is not None and all(
         results.get(node.node_id) in ("success", "pass")
         for node in node_index.values()
@@ -340,7 +351,9 @@ def _provenance_problems(
     return problems
 
 
-def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
+def _find_compiled_dir(
+    target_dir: Path, *, manifest_path: Path | None = None
+) -> CompiledLayout | None:
     """The directory dbt compiled this project into, and its model subdirectories.
 
     Supports two dbt layouts:
@@ -354,11 +367,14 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     dbt compiles every installed package into its own directory here, so a project
     depending on a package that ships models has several. The root project is
     identified from the manifest; only a genuinely undecidable case raises.
+    A manifest override changes the lookup metadata, while compiled SQL stays
+    under target_dir.
     """
     compiled = target_dir / "compiled"
+    manifest_path = manifest_path or target_dir / "manifest.json"
     raw = {}
     try:
-        raw = json.loads((target_dir / "manifest.json").read_text(encoding="utf-8"))
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
         project = (raw.get("metadata") or {}).get("project_name")
         resources = [
             node
@@ -381,7 +397,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     if not compiled.exists():
         return None
 
-    root_project, model_dirs = _manifest_layout_data(target_dir, raw)
+    root_project, model_dirs = _manifest_layout_data(manifest_path, raw)
     # An unreadable manifest, or one with no models: fall back to dbt's default
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
@@ -410,7 +426,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
         # inside that project's target/, so passing it changes nothing.
         raise ValueError(
             f"Multiple dbt projects found in {compiled}: {project_names}. "
-            f"Could not tell which is yours: {target_dir / 'manifest.json'} "
+            f"Could not tell which is yours: {manifest_path} "
             + (
                 f"names project '{root_project}', which is not among them."
                 if root_project
@@ -502,7 +518,7 @@ def _do_snapshot(args: argparse.Namespace) -> None:
                 manifest,
                 build_model_id_index(manifest),
                 {f.stem: f for f in iter_model_sql(layout.root, layout.model_dirs)},
-                _compilation_results(manifest_src, manifest),
+                _compilation_results(manifest_src, manifest, target_dir),
             )
             if stale:
                 raise ValueError(
@@ -726,7 +742,7 @@ def _do_stats(args: argparse.Namespace) -> None:
     # counted here as unanalysable, and the advice printed underneath -- "add
     # column docs to resolve" -- was wrong for exactly those models.
     try:
-        found = _find_compiled_dir(target_dir)
+        found = _find_compiled_dir(target_dir, manifest_path=manifest_path)
     except ValueError:
         found = None
     compiled_dir, model_dirs = found if found else (None, ())
@@ -1178,14 +1194,13 @@ def _make_reference_reader(
 
 
 def _cascade_child_map(
-    child_map, manifest, base_manifest, nodes_by_id, paths, manifest_path, dialect
+    child_map, manifest, base_manifest, nodes_by_id, paths, manifest_path, dialect, results
 ):
     """Keep manifest selection intact; exclude proven disabled SQL from cascade only."""
     from dbt_plan.columns import comment_only_relations
 
     nodes = manifest.get("nodes", {})
     old_nodes = (base_manifest or {}).get("nodes", {})
-    results = _compilation_results(manifest_path, manifest)
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
     filtered = {nid: list(children) for nid, children in child_map.items()}
     verified = {}
@@ -1468,7 +1483,7 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # Resolve compiled SQL directories
     try:
-        found = _find_compiled_dir(target_dir)
+        found = _find_compiled_dir(target_dir, manifest_path=manifest_path)
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return ERROR_EXIT_CODE
@@ -1488,18 +1503,17 @@ def _do_check(args: argparse.Namespace) -> int:
         print("Baseline snapshot layout: legacy/unversioned (not verified).", file=sys.stderr)
     _log(f"Base compiled: {base_compiled} (model dirs: {base_model_dirs or 'legacy layout'})")
     _log(f"Current compiled: {current_compiled} (model dirs: {', '.join(model_dirs)})")
+    if not manifest_path.exists() and (args.manifest or current_compiled is not None):
+        print(
+            f"Error: manifest.json not found: {manifest_path}\n"
+            "Run 'dbt compile' to generate it, or use --manifest to specify a custom path.",
+            file=sys.stderr,
+        )
+        return ERROR_EXIT_CODE
     if current_compiled is None:
         print(
             f"Error: No compiled SQL found in {target_dir}. "
             "Run 'dbt compile' first to generate compiled SQL there.",
-            file=sys.stderr,
-        )
-        return ERROR_EXIT_CODE
-
-    if not manifest_path.exists():
-        print(
-            f"Error: manifest.json not found: {manifest_path}\n"
-            "Run 'dbt compile' to generate it, or use --manifest to specify a custom path.",
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
@@ -1786,6 +1800,7 @@ def _do_check(args: argparse.Namespace) -> int:
     stale_sources = _stale_sources(
         project_dir, manifest_path, source_dirs, excluded_paths=unrelated_paths
     )
+    results = _compilation_results(manifest_path, manifest, target_dir)
     stale_sources += [
         path
         for path in _provenance_problems(
@@ -1796,6 +1811,7 @@ def _do_check(args: argparse.Namespace) -> int:
             node_index,
             current_paths,
             relevant_names,
+            results,
         )
         if path not in unrelated_paths
     ]
@@ -2210,6 +2226,7 @@ def _do_check(args: argparse.Namespace) -> int:
             current_paths,
             manifest_path,
             dialect,
+            results,
         )
         if predictions
         else child_map
@@ -2221,7 +2238,6 @@ def _do_check(args: argparse.Namespace) -> int:
     # that test's SQL is needed, without blocking unrelated selected models.
     test_sql_index = {f.stem: f for f in iter_non_model_sql(current_compiled, model_dirs)}
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
-    results = _compilation_results(manifest_path, manifest)
     for nid, raw in manifest.get("nodes", {}).items():
         if not nid.startswith("test."):
             continue
