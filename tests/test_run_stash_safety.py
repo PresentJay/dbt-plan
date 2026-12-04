@@ -571,3 +571,51 @@ class TestBorrowPreservesGitState:
             assert not state.stashed
         assert _git(repo, "stash", "list", "--format=%H").stdout == before
         assert (repo / "model.sql").read_text(encoding="utf-8") == "SELECT 1 AS a\n"
+
+
+class TestAssumeUnchangedDetection:
+    def test_refuses_modified_assume_unchanged_preserving_tree_flags_and_stash(
+        self, tmp_path, capsys
+    ):
+        repo = _repo(tmp_path)
+        (repo / "model.sql").write_text("earlier work\n", encoding="utf-8")
+        _git(repo, "stash", "push", "-qm", "user existing stash")
+        stash_before = _git(repo, "stash", "list", "--format=%H").stdout
+        head_before = _git(repo, "rev-parse", "HEAD").stdout
+
+        _git(repo, "update-index", "--assume-unchanged", "model.sql")
+        (repo / "model.sql").write_text("SELECT 2 AS changed\n", encoding="utf-8")
+
+        with patch("dbt_plan.cli._do_snapshot") as snapshot:
+            code = _run(_args(repo, "true"))
+            snapshot.assert_not_called()
+
+        assert code == 3
+        err = capsys.readouterr().err
+        assert "assume-unchanged" in err
+        assert "model.sql" in err
+        assert "--no-assume-unchanged" in err
+        assert (repo / "model.sql").read_text(encoding="utf-8") == "SELECT 2 AS changed\n"
+        assert _git(repo, "ls-files", "-v", "model.sql").stdout.startswith("h ")
+        assert _git(repo, "rev-parse", "HEAD").stdout == head_before
+        assert _git(repo, "stash", "list", "--format=%H").stdout == stash_before
+
+    def test_distinguishes_skip_worktree_and_clean_assume_unchanged_from_dirty_control(
+        self, tmp_path
+    ):
+        from dbt_plan.stash import hidden_modified_files
+
+        repo = _repo(tmp_path)
+        (repo / "sparse.sql").write_text("SELECT 1 AS sparse\n", encoding="utf-8")
+        (repo / "clean_au.sql").write_text("SELECT 1 AS clean\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "add sparse and clean")
+
+        _git(repo, "update-index", "--skip-worktree", "sparse.sql")
+        (repo / "sparse.sql").write_text("SELECT 9 AS sparse_edited\n", encoding="utf-8")
+        _git(repo, "update-index", "--assume-unchanged", "clean_au.sql")
+        (repo / "model.sql").write_text("SELECT 2 AS dirty_control\n", encoding="utf-8")
+
+        assert hidden_modified_files(repo) == []
+        _git(repo, "update-index", "--assume-unchanged", "model.sql")
+        assert hidden_modified_files(repo) == ["model.sql"]
