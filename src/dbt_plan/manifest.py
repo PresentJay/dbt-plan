@@ -13,6 +13,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from dbt_plan.snapshot_layout import manifest_path_root
+
 _VERSION_TAIL = re.compile(r"^v[0-9]+$")
 _SNAPSHOT_GAP = re.compile(r"(?:\s+|\{#.*?#\})*", re.S)
 _SNAPSHOT_OPEN = re.compile(r"\{%\s*snapshot\s+([A-Za-z_]\w*)\s*%\}")
@@ -207,6 +209,22 @@ class ModelNode:
     column_types: dict[str, str] = field(default_factory=dict)
 
 
+def normalize_manifest_paths(manifest: dict) -> None:
+    """Translate relative paths from dbt's Windows artifacts for local lookup."""
+    for section in ("nodes", "macros", "unit_tests", "exposures"):
+        entries = manifest.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for entry in entries.values():
+            if not isinstance(entry, dict):
+                continue
+            for key in ("path", "original_file_path"):
+                value = entry.get(key)
+                if isinstance(value, str) and "\\" in value:
+                    manifest_path_root(value)
+                    entry[key] = value.replace("\\", "/")
+
+
 def load_manifest(manifest_path: str | Path) -> dict:
     """Load and parse manifest.json, keeping only the sections dbt-plan reads.
 
@@ -217,6 +235,7 @@ def load_manifest(manifest_path: str | Path) -> dict:
     path = Path(manifest_path)
     with path.open("r", encoding="utf-8") as f:
         full = json.load(f)
+    normalize_manifest_paths(full)
     result = {
         "nodes": full.get("nodes") or {},
         "child_map": full.get("child_map") or {},

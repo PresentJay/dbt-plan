@@ -42,6 +42,45 @@ def baseline_bytes(project):
     return {p.relative_to(base): p.read_bytes() for p in base.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("windows_side", ["baseline", "current", "both"])
+def test_windows_manifest_paths_work_across_snapshots(tmp_path, capsys, windows_side):
+    manifest = _minimal_manifest(
+        {"orders": {"materialized": "incremental", "on_schema_change": "sync_all_columns"}}
+    )
+    model = manifest["nodes"]["model.my_project.orders"]
+    artifact = tmp_path / "target/manifest.json"
+    compiled = tmp_path / "target/compiled/my_project/models/nested/orders.sql"
+    compiled.parent.mkdir(parents=True)
+
+    def write_revision(sql, windows):
+        model.update(
+            path=r"nested\orders.sql" if windows else "nested/orders.sql",
+            original_file_path=r"models\nested\orders.sql"
+            if windows
+            else "models/nested/orders.sql",
+            compiled_code=sql,
+        )
+        artifact.write_text(json.dumps(manifest), encoding="utf-8")
+        compiled.write_text(sql, encoding="utf-8")
+
+    write_revision("SELECT 1 AS id, 2 AS amount", windows_side != "current")
+    _do_snapshot(_snapshot_args(tmp_path))
+    assert (tmp_path / ".dbt-plan/base/manifest.json").read_bytes() == artifact.read_bytes()
+    capsys.readouterr()
+
+    write_revision("SELECT 1 AS id", windows_side != "baseline")
+    args = _check_args(tmp_path)
+    args.select = "orders"
+    assert _do_check(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["uncompiled_models"] == []
+    assert report["models"][0]["columns_removed"] == ["amount"]
+    drop = next(
+        finding for finding in report["findings"] if finding["rule_code"] == "ddl.drop_column"
+    )
+    assert drop["source"]["original_file_path"] == "models/nested/orders.sql"
+
+
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("missing", ["models", "extras"])
 def test_snapshot_rejects_incomplete_layout_before_publication(tmp_path, existing, missing):
@@ -372,6 +411,7 @@ def test_layout_status_is_derived_not_trusted(project, capsys):
         r"..\outside\orders.sql",
         r"C:\outside\orders.sql",
         r"\outside\orders.sql",
+        r"\\host\share\orders.sql",
         "C:outside/orders.sql",
         "C:/outside/orders.sql",
         "models/\norders.sql",

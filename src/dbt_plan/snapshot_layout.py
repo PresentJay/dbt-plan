@@ -6,6 +6,8 @@ import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NamedTuple
 
+from dbt_plan.diff import SQL_FILE_GLOB
+
 LAYOUT_VERSION = 1
 
 
@@ -29,12 +31,11 @@ def _error(message: str) -> SnapshotLayoutError:
 
 def manifest_path_root(declared: str) -> str:
     """Read a manifest-relative root without accepting empty or escaping paths."""
-    path = PurePosixPath(declared)
+    path = PurePosixPath(declared.replace("\\", "/"))
     if (
         not path.parts
         or path.is_absolute()
         or ".." in path.parts
-        or "\\" in declared
         or PureWindowsPath(declared).drive
         or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in declared)
     ):
@@ -113,7 +114,7 @@ def read_snapshot_layout(
     for name in sorted(required_model_dirs):
         if not (root / name).is_dir():
             raise _error(f"Snapshot layout_version 1 is missing model directory: {name}")
-    for sql in root.rglob("*.sql"):
+    for sql in root.rglob(SQL_FILE_GLOB):
         parts = sql.relative_to(root).parts
         if len(parts) < 2 or (
             manifest_readable and parts[0] not in {*(dirs or ()), *non_model_dirs}

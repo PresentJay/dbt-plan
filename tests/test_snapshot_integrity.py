@@ -335,6 +335,34 @@ def test_uppercase_sql_is_inventoried_on_every_platform(project, capsys):
     refused(project, capsys)
 
 
+@pytest.mark.parametrize("suffix", [".SQL", ".SqL"])
+def test_drop_in_model_with_case_variant_sql_suffix(tmp_path, capsys, suffix):
+    manifest = _minimal_manifest(
+        {"orders": {"materialized": "incremental", "on_schema_change": "sync_all_columns"}}
+    )
+    model = manifest["nodes"]["model.my_project.orders"]
+    before, after = "SELECT 1 AS id, 2 AS amount", "SELECT 1 AS id"
+    model.update(
+        path="orders" + suffix, original_file_path="models/orders" + suffix, compiled_code=before
+    )
+    _setup_target(tmp_path, {"orders": before}, manifest)
+    compiled = tmp_path / "target/compiled/my_project/models/orders.sql"
+    case_variant = compiled.with_suffix(suffix)
+    compiled.unlink()
+    case_variant.write_text(before, encoding="utf-8")
+    _do_snapshot(_snapshot_args(tmp_path))
+    capsys.readouterr()
+
+    case_variant.write_text(after, encoding="utf-8")
+    model["compiled_code"] = after
+    (tmp_path / "target/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert _do_check(_check_args(tmp_path)) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["uncompiled_models"] == []
+    assert report["models"][0]["columns_removed"] == ["amount"]
+
+
 def test_symlink_snapshot_root_refused(project, capsys):
     root = base(project)
     outside = project / "elsewhere"

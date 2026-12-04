@@ -138,6 +138,37 @@ class TestSourceDirsComeFromTheManifest:
         assert load_manifest(manifest)["source_dirs"] == ("models",)
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_check_compares_the_source_bytes_dbt_recorded(tmp_path, capsys, newline):
+    from dbt_plan.cli import _do_check, _do_snapshot
+    from tests.test_snapshot_lifecycle import (
+        _check_args,
+        _minimal_manifest,
+        _setup_target,
+        _snapshot_args,
+    )
+
+    source = tmp_path / "models/orders.sql"
+    source.parent.mkdir()
+    raw = newline.join(("-- authored projection", "SELECT 1 AS id", ""))
+    source.write_bytes(raw.encode("utf-8"))
+    manifest = _minimal_manifest({"orders": {}})
+    manifest["nodes"]["model.my_project.orders"].update(
+        original_file_path="models/orders.sql", raw_code=raw, compiled_code="SELECT 1 AS id"
+    )
+    _setup_target(tmp_path, {"orders": "SELECT 1 AS id"}, manifest)
+    _touch(tmp_path / "target/manifest.json", offset=10)
+    _do_snapshot(_snapshot_args(tmp_path))
+    capsys.readouterr()
+
+    assert _do_check(_check_args(tmp_path)) == 0
+    assert json.loads(capsys.readouterr().out)["stale_sources"] == []
+
+    source.write_bytes(raw.replace("SELECT 1", "SELECT 2").encode("utf-8"))
+    assert _do_check(_check_args(tmp_path)) == 2
+    assert json.loads(capsys.readouterr().out)["stale_sources"] == ["models/orders.sql"]
+
+
 class TestItSurvivesToTheOutput:
     """An empty diff is exactly what a failed compile produces, so this has to
     be reported when there is nothing else to report at all."""
