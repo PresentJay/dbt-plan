@@ -227,11 +227,13 @@ class TestEnvVars:
         monkeypatch.setenv("DBT_PLAN_IGNORE_MODELS", "")
         assert Config.load(tmp_path).ignore_models == []
 
-    def test_env_warning_exit_code(self, tmp_path, monkeypatch):
-        """DBT_PLAN_WARNING_EXIT_CODE overrides config."""
-        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "0")
+    def test_env_warning_exit_code(self, tmp_path, monkeypatch, capsys):
+        """DBT_PLAN_WARNING_EXIT_CODE overrides config without warning."""
+        (tmp_path / ".dbt-plan.yml").write_text("warning_exit_code: 0\n")
+        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "2")
         config = Config.load(tmp_path)
-        assert config.warning_exit_code == 0
+        assert config.warning_exit_code == 2
+        assert capsys.readouterr().err == ""
 
     def test_warning_exit_code_rejects_negative(self, tmp_path):
         """Negative warning_exit_code is rejected (shell incompatible)."""
@@ -245,17 +247,26 @@ class TestEnvVars:
         config = Config.load(tmp_path)
         assert config.warning_exit_code == 2  # default
 
-    def test_env_warning_exit_code_rejects_negative(self, tmp_path, monkeypatch):
-        """Env var with negative exit code is rejected."""
-        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "-5")
-        config = Config.load(tmp_path)
-        assert config.warning_exit_code == 2  # default
+    def test_env_warning_exit_code_rejects_negative(self, tmp_path, monkeypatch, capsys):
+        """Out-of-range env override falls back cleanly and warns on stderr."""
+        (tmp_path / ".dbt-plan.yml").write_text("warning_exit_code: 0\n")
+        for bad in ("-5", "256"):
+            monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", bad)
+            config = Config.load(tmp_path)
+            assert config.warning_exit_code == 0
+            err = capsys.readouterr().err
+            assert "DBT_PLAN_WARNING_EXIT_CODE" in err
+            assert bad in err
 
-    def test_env_warning_exit_code_non_numeric(self, tmp_path, monkeypatch):
-        """Env var with non-numeric exit code is ignored."""
-        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "abc")
+    def test_env_warning_exit_code_non_numeric(self, tmp_path, monkeypatch, capsys):
+        """Non-numeric env override falls back cleanly and warns on stderr."""
+        (tmp_path / ".dbt-plan.yml").write_text("warning_exit_code: 0\n")
+        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "warn")
         config = Config.load(tmp_path)
-        assert config.warning_exit_code == 2  # default
+        assert config.warning_exit_code == 0
+        err = capsys.readouterr().err
+        assert "DBT_PLAN_WARNING_EXIT_CODE" in err
+        assert "warn" in err
 
     def test_env_compile_command(self, tmp_path, monkeypatch):
         """DBT_PLAN_COMPILE_COMMAND overrides compile command."""
