@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_dbt_e2e import _missing_requirement
+from tests.test_generated_ci_execution import outputs as read_outputs
 
 pytestmark = pytest.mark.skipif(
     _missing_requirement() is not None or shutil.which("bash") is None or sys.platform == "win32",
@@ -62,10 +63,10 @@ def test_real_action_revisions_reports_and_policy(tmp_path, finding):
         result = execute(name, Path(case["project"]), env)
         if result.returncode:
             assert "error" in finding, result.stdout + result.stderr
-            verify(case, "failure", {}, runner / "dbt-plan-report.json")
+            verify(case, "failure", {}, None)
             return
     assert "error" not in finding
-    outputs = dict(line.split("=", 1) for line in (runner / "outputs").read_text().splitlines())
+    outputs = read_outputs(env)
     assert (runner / "summary").read_text().strip()
     env.update(CODE=outputs["exit-code"], VERDICT=outputs["verdict"])
     for policy in ("never", "warning", "destructive"):
@@ -134,10 +135,11 @@ def test_action_manifest_dialect_and_explicit_override(tmp_path, dialect, expect
     }
     result = execute("Check", tmp_path, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads((tmp_path / "dbt-plan-report.json").read_text())
+    outputs = read_outputs(env)
+    report = json.loads(Path(outputs["report"]).read_text(encoding="utf-8"))
     if dialect == "snowflake":
         assert report["parse_failures"] == ["orders"]
     else:
         assert report["parse_failures"] == []
         assert report["models"][0]["safety"] == expected
-    assert f"verdict={expected}" in (tmp_path / "outputs").read_text()
+    assert outputs["verdict"] == expected

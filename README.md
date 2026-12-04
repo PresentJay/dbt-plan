@@ -346,10 +346,19 @@ jobs:
       - run: pip install uv
       - run: uv sync --locked
 
-      - uses: PresentJay/dbt-plan@v1
+      - uses: PresentJay/dbt-plan@v0.18.6
         with:
+          version: '0.18.6'
           compile-command: uv run --no-sync dbt compile
 ```
+
+The example pins both the Action and the Python package. Update both pins to
+the matching release when upgrading. [Release v0.18.6](https://github.com/PresentJay/dbt-plan/releases/tag/v0.18.6)
+
+The Action compares `base-ref` with the commit checked out when the Action starts.
+The default `pull_request` checkout is GitHub's merge preview. To check the PR
+head commit, set `ref: ${{ github.event.pull_request.head.sha }}` in the checkout
+step. For jobs outside `pull_request`, pass `base-ref` explicitly. [GitHub PR checkout behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)
 
 This example assumes a checked-in `uv.lock` with your dbt adapter included. The
 virtual environment lives outside the checkout so changing revisions cannot replace
@@ -367,24 +376,22 @@ credentials to code from any fork.
 | `project-dir` | `.` | dbt project directory. |
 | `target-dir` | `target` | dbt artifact directory relative to `project-dir`; set this when dbt writes to a custom path such as `build`. |
 | `dialect` | empty | Preserve CLI configuration and manifest adapter detection, then fall back to `snowflake`. Set only to override the project. |
-| `version` | latest | Pin a dbt-plan release. |
+| `version` | latest compatible release | Install an exact dbt-plan package version when set. |
 | `fail-on` | `destructive` | Or `warning`, or `never`. |
 | `summary` | `true` | Write the report to the job step summary. |
 
 Outputs `verdict` (`safe` / `destructive` / `warning`), `exit-code`, and `report`
 (path to the JSON report), so a later step can comment on the PR or open a ticket.
 
-For a workflow you own outright rather than a wrapped action, `dbt-plan ci-setup`
-generates one with credential wiring and least-privilege notes inline. The next-minor
-generator supports `pyproject.toml`/`uv.lock` and `requirements.txt`, installs dbt and
+`dbt-plan ci-setup` generates a workflow with credential wiring and least-privilege
+notes inline. It supports `pyproject.toml`/`uv.lock` and `requirements.txt`, installs dbt and
 dbt-plan in one environment, and separates summary rendering from its gate. The default
 `FAIL_ON: destructive` allows warnings but always blocks execution errors. Regenerate
 existing workflows to adopt it; see [docs/ci-integration.md](docs/ci-integration.md).
 
 ## Exit codes
 
-The next minor release separates execution failures from review findings (a breaking
-change from 0.15.x). This contract is implemented on main and is not yet released.
+Starting with v0.16.0, execution failures and review findings use separate exit codes.
 
 | Code | Meaning |
 |---|---|
