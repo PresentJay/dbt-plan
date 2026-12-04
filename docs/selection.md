@@ -14,8 +14,10 @@ analysis. Supply a model name with one optional `+` at either end:
 In the published 0.18.6 package, repeating `--select` keeps the last value.
 On that version, use one comma-separated `--select` to combine selections.
 
-Use letters, digits, underscores or hyphens in model names. Whitespace around
-comma-separated terms is ignored. Commas mean union in dbt-plan; dbt's
+Use letters, digits, underscores or hyphens in model names. An exact compiled
+stem may also carry combining marks (for example `café` spelled with a combining
+accent): it selects that model only, and the NFC and NFD spellings are different
+models. Whitespace around comma-separated terms is ignored. Commas mean union in dbt-plan; dbt's
 [selector intersection](https://docs.getdbt.com/reference/node-selection/set-operators)
 syntax is not implemented. Graph expansion follows root-project models. For a
 surviving starting model it follows current edges to select live models and
