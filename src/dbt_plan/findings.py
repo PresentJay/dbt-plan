@@ -172,6 +172,7 @@ _PREFIXES = {
     "MATERIALIZATION CHANGED:": "materialization_changed",
     "on_schema_change CHANGED:": "schema_policy_changed",
     "RELATION CHANGED (": "relation_changed",
+    "TYPE CHANGED:": "type_changed",
 }
 
 
