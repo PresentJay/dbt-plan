@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Warn on stderr when `DBT_PLAN_FORMAT` holds an invalid value instead of
+  silently falling back to the project format. The warning names the variable
+  and the available values (`text`, `github`, `json`); precedence, fallback
+  and JSON stdout are unchanged. (#350)
 - Report SQL and manifest changes that could previously pass unnoticed, including
   ambiguous DuckDB output names, changes to enforced contracts and snapshots,
   and broken downstream reads and unit tests. (#326, #328, #331, #333, #336)
