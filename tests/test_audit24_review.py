@@ -113,6 +113,38 @@ def test_manifest_only_config_change_requires_review(tmp_path, capsys, kind):
     assert any(n["model_name"] == "history" for n in out["models"])
 
 
+def test_manifest_only_python_change_has_manifest_evidence(tmp_path, capsys):
+    """#359: the manifest is the only source for a Python model change."""
+    m = project(tmp_path, after="select 1 as id, 2 as tax")
+    nid = "model.bookshop.history"
+    m["nodes"][nid] = {
+        "name": "history",
+        "resource_type": "model",
+        "language": "python",
+        "raw_code": "return df",
+        "config": {"materialized": "table"},
+    }
+    save(tmp_path, copy.deepcopy(m), True)
+    m["nodes"][nid]["raw_code"] = "return df.limit(10)"
+    save(tmp_path, m)
+    code, out = check(tmp_path, capsys)
+    assert code == 2
+    finding = next(f for f in out["findings"] if f["source"]["name"] == "history")
+    assert finding["rule_code"] == "ddl.review_required"
+    assert finding["evidence"]["origin"] == "manifest"
+    assert finding["evidence"]["state"] == "unknown"
+    assert finding["evidence"]["reason_code"] == "unresolved_input"
+    assert finding["evidence"]["compiled_path"] is None
+    # Control: a compiled SQL model in the same report keeps compiled_sql evidence.
+    (tmp_path / "target/compiled/bookshop/models/orders.sql").write_text(
+        "select 1 as id, 2 as tax, 3 as total"
+    )
+    code, out = check(tmp_path, capsys)
+    by_model = {f["source"]["name"]: f for f in out["findings"]}
+    assert by_model["history"]["evidence"]["origin"] == "manifest"
+    assert by_model["orders"]["evidence"]["origin"] == "compiled_sql"
+
+
 def test_mixed_known_and_unknown_selection_refuses(tmp_path, capsys):
     project(tmp_path, after="select 1 as id, 2 as tax")
     code, _ = check(tmp_path, capsys, "orders,typo")
