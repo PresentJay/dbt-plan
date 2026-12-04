@@ -90,9 +90,11 @@ def test_stdio_describes_baseline_writes_and_preserves_selector_presence(tmp_pat
                 assert "replace" in snapshot_tool.description.lower()
                 args = {"project_dir": str(tmp_path)}
                 omitted = await client.call_tool("plan", args)
+                assert omitted.is_error is False
                 assert omitted.structured_content["verdict"] == "destructive"
                 assert json.loads(omitted.content[0].text) == omitted.structured_content
                 empty = await client.call_tool("plan", {**args, "select": ""})
+                assert empty.is_error is True
                 assert empty.structured_content["verdict"] == "error"
                 assert "--select" in empty.structured_content["error"]
                 assert "models" not in empty.structured_content
@@ -245,3 +247,92 @@ class TestTheCoreStaysClean:
         source = (Path(mcp_server.__file__)).read_text(encoding="utf-8")
         assert "subprocess.run" in source
         assert "from dbt_plan.cli import" not in source
+
+
+def test_stdio_sets_is_error_only_when_plan_or_snapshot_cannot_complete(tmp_path):
+    import anyio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    safe_dir = tmp_path / "safe"
+    review_dir = tmp_path / "review"
+    destructive_dir = tmp_path / "destructive"
+    uninitialized_dir = tmp_path / "uninitialized"
+    empty_dir = tmp_path / "empty"
+    for d in (safe_dir, review_dir, destructive_dir, uninitialized_dir, empty_dir):
+        d.mkdir()
+
+    safe_m = _manifest({"orders": {}})
+    _write(safe_dir, {"orders": "SELECT a FROM raw"}, safe_m)
+    assert mcp_server.snapshot(str(safe_dir))["ok"]
+    _write(safe_dir, {"orders": "SELECT a, b FROM raw"}, safe_m)
+
+    review_m = _manifest({"orders": {}})
+    _write(review_dir, {"orders": "SELECT * FROM raw_a"}, review_m)
+    assert mcp_server.snapshot(str(review_dir))["ok"]
+    _write(review_dir, {"orders": "SELECT * FROM raw_b"}, review_m)
+
+    dest_m = _manifest({"orders": {}})
+    _write(destructive_dir, {"orders": "SELECT a, b FROM raw"}, dest_m)
+    assert mcp_server.snapshot(str(destructive_dir))["ok"]
+    _write(destructive_dir, {"orders": "SELECT a FROM raw"}, dest_m)
+
+    _write(uninitialized_dir, {"orders": "SELECT a FROM raw"}, _manifest({"orders": {}}))
+
+    async def exercise():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-c", "from dbt_plan_mcp.server import main; main()"],
+            env={
+                key: value for key, value in os.environ.items() if not key.startswith("DBT_PLAN_")
+            },
+        )
+        with anyio.fail_after(30):
+            async with (
+                stdio_client(params) as (read, write),
+                ClientSession(read, write) as client,
+            ):
+                await client.initialize()
+
+                for proj, expected_verdict in (
+                    (safe_dir, "safe"),
+                    (review_dir, "review_required"),
+                    (destructive_dir, "destructive"),
+                ):
+                    res = await client.call_tool(
+                        "plan", {"project_dir": str(proj), "dialect": "duckdb"}
+                    )
+                    assert res.is_error is False
+                    assert res.structured_content["verdict"] == expected_verdict
+                    assert json.loads(res.content[0].text) == res.structured_content
+
+                bad_selector = await client.call_tool(
+                    "plan", {"project_dir": str(safe_dir), "select": "tag:nightly"}
+                )
+                assert bad_selector.is_error is True
+                assert bad_selector.structured_content["verdict"] == "error"
+                assert json.loads(bad_selector.content[0].text) == bad_selector.structured_content
+
+                missing_baseline = await client.call_tool(
+                    "plan", {"project_dir": str(uninitialized_dir), "dialect": "duckdb"}
+                )
+                assert missing_baseline.is_error is True
+                assert missing_baseline.structured_content["verdict"] == "error"
+                assert "snapshot" in missing_baseline.structured_content["hint"]
+                assert (
+                    json.loads(missing_baseline.content[0].text)
+                    == missing_baseline.structured_content
+                )
+
+                bad_snap = await client.call_tool("snapshot", {"project_dir": str(empty_dir)})
+                assert bad_snap.is_error is True
+                assert bad_snap.structured_content["ok"] is False
+                assert json.loads(bad_snap.content[0].text) == bad_snap.structured_content
+
+                good_snap = await client.call_tool(
+                    "snapshot", {"project_dir": str(uninitialized_dir)}
+                )
+                assert good_snap.is_error is False
+                assert good_snap.structured_content["ok"] is True
+
+    anyio.run(exercise)
