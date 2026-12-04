@@ -87,7 +87,7 @@ def test_snapshot_file_checksum_covers_all_blocks(tmp_path, capsys, change):
     folder.mkdir()
     content = "{% snapshot first %}\nselect 1 as id\n{% endsnapshot %}\n{% snapshot second %}\nselect 2 as id\n{% endsnapshot %}\n"
     source = folder / "history.sql"
-    source.write_text(content)
+    source.write_bytes(content.encode("utf-8"))
     for name, raw in [("first", "\nselect 1 as id\n"), ("second", "\nselect 2 as id\n")]:
         m["nodes"][f"snapshot.bookshop.{name}"] = {
             "name": name,
@@ -109,7 +109,7 @@ def test_snapshot_file_checksum_covers_all_blocks(tmp_path, capsys, change):
             content = content.replace("select 1" if change == "first" else "select 2", "select 3")
         elif change == "wrapper":
             content = content.replace("snapshot first", "snapshot renamed")
-        source.write_text(content)
+        source.write_bytes(content.encode("utf-8"))
         os.utime(source, (1, 1))  # Content checks, independent of mtime.
     code, out = check(tmp_path, capsys)
     assert code == (0 if change is None else 2)
