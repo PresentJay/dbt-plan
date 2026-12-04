@@ -959,6 +959,59 @@ class TestSelectFilter:
         assert captured.out == ""
         assert "unknown model" in captured.err
 
+    @pytest.mark.parametrize("stem", ["cafe\u0301", "caf\u00e9"])
+    def test_select_accepts_a_combining_mark_stem(self, tmp_path, capsys, stem):
+        """--select accepts the exact compiled stem of a combining-mark model (#379)."""
+        node = {
+            "name": stem,
+            "path": f"{stem}.sql",
+            "config": {"materialized": "incremental"},
+            "unrendered_config": {"on_schema_change": "sync_all_columns"},
+        }
+        manifest = {"nodes": {f"model.p.{stem}": node}, "child_map": {}}
+        project_dir = _make_project(
+            tmp_path,
+            models_sql={stem: "select 1 as id"},
+            base_sql={stem: "select 1 as id, 2 as customer_uuid"},
+            manifest=manifest,
+            base_manifest=manifest,
+        )
+        code = _do_check(_make_check_args(project_dir, fmt="json", select=stem))
+        output = json.loads(capsys.readouterr().out)
+        assert code == 1, output
+        assert [m["model_name"] for m in output["models"]] == [stem]
+        assert output["models"][0]["columns_removed"] == ["customer_uuid"]
+        assert output["models"][0]["safety"] == "destructive"
+
+    def test_select_keeps_nfc_and_nfd_models_separate(self, tmp_path, capsys):
+        """Two models differing only by normalization stay separate identities (#379)."""
+        nfd = "cafe\u0301"  # e + U+0301
+        nfc = "caf\u00e9"  # single code point U+00E9
+        nodes = {
+            f"model.p.{stem}": {
+                "name": stem,
+                "path": f"{stem}.sql",
+                "config": {"materialized": "incremental"},
+                "unrendered_config": {"on_schema_change": "sync_all_columns"},
+            }
+            for stem in (nfd, nfc)
+        }
+        manifest = {"nodes": nodes, "child_map": {}}
+        project_dir = _make_project(
+            tmp_path,
+            models_sql={nfd: "select 1 as id", nfc: "select 1 as id"},
+            base_sql={
+                nfd: "select 1 as id, 2 as customer_uuid",
+                nfc: "select 1 as id, 2 as customer_uuid",
+            },
+            manifest=manifest,
+            base_manifest=manifest,
+        )
+        code = _do_check(_make_check_args(project_dir, fmt="json", select=nfd))
+        output = json.loads(capsys.readouterr().out)
+        assert code == 1, output
+        assert [m["model_name"] for m in output["models"]] == [nfd]
+
 
 class TestIgnoreModels:
     def test_ignore_models_excludes_from_check(self, tmp_path, capsys):

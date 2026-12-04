@@ -6,6 +6,7 @@ import argparse
 import json
 import shutil
 import sys
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -1316,6 +1317,23 @@ def _report_unsupported_selection(unsupported: list[str]) -> None:
     )
 
 
+def _is_selection_name(name: str) -> bool:
+    """Whether `name` is a bare model name a `--select` term may carry.
+
+    dbt accepts combining marks in exact model names — a file named
+    ``cafe\\u0301.sql`` (ASCII e + U+0301) is a real model — but Python's
+    ``\\w`` excludes marks (Unicode categories Mn/Mc/Me), so the old
+    ``\\+?[\\w-]+\\+?`` pattern rejected the exact stem with exit 3. Accept
+    word characters, hyphens, and combining marks. The name is matched
+    exactly, never normalized, so an NFC stem and an NFD stem stay separate
+    models.
+    """
+    return bool(name) and all(
+        char == "-" or char == "_" or char.isalnum() or unicodedata.category(char).startswith("M")
+        for char in name
+    )
+
+
 def _expand_selection(
     select_models: str,
     child_map: dict[str, list[str]],
@@ -1325,8 +1343,6 @@ def _expand_selection(
     base_node_ids: dict | None = None,
 ) -> tuple[set[str], list[str]]:
     """Resolve each term and optional graph operators to compiled file names."""
-    import re
-
     from dbt_plan.manifest import model_key, reachable_nodes
 
     def aliases(nodes: dict) -> dict[str, set[str]]:
@@ -1361,7 +1377,9 @@ def _expand_selection(
     selected: set[str] = set()
     unsupported: list[str] = []
     for raw in terms:
-        if not re.fullmatch(r"\+?[\w-]+\+?", raw):
+        core = raw[1:] if raw.startswith("+") else raw
+        core = core[:-1] if core.endswith("+") else core
+        if not _is_selection_name(core):
             unsupported.append(raw or "<empty>")
             continue
         name = raw.strip("+")
