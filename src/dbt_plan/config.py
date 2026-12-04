@@ -20,6 +20,7 @@ class ConfigError(ValueError):
 
 DEFAULT_DIALECT = "snowflake"
 FAIL_ON_CHOICES = ("destructive", "warning", "never")
+OUTPUT_FORMATS = ("text", "github", "json")
 
 # dbt adapter names are mostly sqlglot dialect names already, so only the ones
 # that genuinely differ are listed. Anything sqlglot does not know falls back to
@@ -211,7 +212,7 @@ class Config:
                 except ValueError:
                     self._warn_config(project_dir, line_number, f"cannot understand {key}")
             elif key == "format":
-                if value in ("text", "github", "json"):
+                if value in OUTPUT_FORMATS:
                     self.format = value
                 else:
                     self._warn_config(project_dir, line_number, f"cannot understand {key}")
@@ -311,8 +312,16 @@ class Config:
         if "DBT_PLAN_FAIL_ON" in os.environ:
             self.fail_on = os.environ["DBT_PLAN_FAIL_ON"]
         if fmt := os.environ.get("DBT_PLAN_FORMAT"):
-            if fmt in ("text", "github", "json"):
+            if fmt in OUTPUT_FORMATS:
                 self.format = fmt
+            else:
+                # Same warning the config file gives for a bad format, so a
+                # typo in CI is visible instead of silently falling back.
+                print(
+                    "warning: ignoring invalid DBT_PLAN_FORMAT="
+                    f"{fmt!r}; choose {', '.join(OUTPUT_FORMATS)}",
+                    file=sys.stderr,
+                )
         if os.environ.get("DBT_PLAN_NO_COLOR", "").lower() in ("true", "1", "yes"):
             self.no_color = True
         if os.environ.get("DBT_PLAN_VERBOSE", "").lower() in ("true", "1", "yes"):

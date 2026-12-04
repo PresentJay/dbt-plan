@@ -197,6 +197,33 @@ class TestEnvVars:
         config = Config.load(tmp_path)
         assert config.format == "json"
 
+    def test_env_invalid_format_warns_and_falls_back(self, tmp_path, monkeypatch, capsys):
+        """An invalid DBT_PLAN_FORMAT warns and falls back to the file format."""
+        (tmp_path / ".dbt-plan.yml").write_text("format: github\n")
+        monkeypatch.setenv("DBT_PLAN_FORMAT", "jsno")
+        config = Config.load(tmp_path)
+        assert config.format == "github"
+        warning = capsys.readouterr().err
+        assert "DBT_PLAN_FORMAT" in warning
+        assert "'jsno'" in warning
+        assert "text, github, json" in warning
+
+    def test_env_valid_format_is_silent(self, tmp_path, monkeypatch, capsys):
+        """A valid DBT_PLAN_FORMAT applies with no warning."""
+        (tmp_path / ".dbt-plan.yml").write_text("format: text\n")
+        monkeypatch.setenv("DBT_PLAN_FORMAT", "json")
+        config = Config.load(tmp_path)
+        assert config.format == "json"
+        assert capsys.readouterr().err == ""
+
+    def test_env_format_unset_is_silent(self, tmp_path, monkeypatch, capsys):
+        """No DBT_PLAN_FORMAT keeps the file format with no warning."""
+        (tmp_path / ".dbt-plan.yml").write_text("format: github\n")
+        monkeypatch.delenv("DBT_PLAN_FORMAT", raising=False)
+        config = Config.load(tmp_path)
+        assert config.format == "github"
+        assert capsys.readouterr().err == ""
+
     def test_env_no_color(self, tmp_path, monkeypatch):
         """DBT_PLAN_NO_COLOR=true enables no_color."""
         monkeypatch.setenv("DBT_PLAN_NO_COLOR", "true")
