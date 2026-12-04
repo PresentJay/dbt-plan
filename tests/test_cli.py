@@ -1,10 +1,12 @@
 """Tests for CLI entry points — snapshot and check subcommands."""
 
 import json
+from collections import Counter
 from unittest.mock import patch
 
 import pytest
 
+from dbt_plan import cli, diff, predictor
 from dbt_plan.cli import _do_check, _do_snapshot, main
 
 
@@ -68,6 +70,101 @@ def _make_snapshot_args(project_dir, target_dir="target"):
         project_dir=str(project_dir),
         target_dir=target_dir,
     )
+
+
+def test_check_reuses_compiled_paths_and_baseline_relation_index(tmp_path, capsys):
+    before, after = "SELECT 1 AS id, 2 AS amount", "SELECT 1 AS id"
+    model = {
+        "name": "orders",
+        "config": {"materialized": "incremental"},
+        "unrendered_config": {"on_schema_change": "sync_all_columns"},
+    }
+    project = _make_project(
+        tmp_path,
+        models_sql={"orders": after},
+        base_sql={"orders": before},
+        manifest={"nodes": {"model.p.orders": {**model, "compiled_code": after}}},
+        base_manifest={"nodes": {"model.p.orders": {**model, "compiled_code": before}}},
+    )
+    scans = Counter()
+    iter_model_sql = diff.iter_model_sql
+
+    def count_model_scans(root, model_dirs):
+        scans[root] += 1
+        return iter_model_sql(root, model_dirs)
+
+    with (
+        patch.object(diff, "iter_model_sql", count_model_scans),
+        patch.object(cli, "_build_relation_index", wraps=cli._build_relation_index) as relations,
+    ):
+        assert _do_check(_make_check_args(project, fmt="json")) == 1
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["models"][0]["columns_removed"] == ["amount"]
+    assert report["models"][0]["safety"] == "destructive"
+    assert scans[project / "target/compiled/my_project"] <= 2
+    assert scans[project / ".dbt-plan/base/compiled"] <= 2
+    assert relations.call_count == 2
+
+
+def test_check_reuses_a_shared_contract_and_keeps_each_roots_impact(tmp_path, capsys):
+    parents = {"left_orders": "model.p.left_orders", "right_orders": "model.p.right_orders"}
+    dependent = "model.p.down"
+    down_sql = "SELECT l.*, r.* FROM left_orders l CROSS JOIN right_orders r"
+    before = {
+        "left_orders": "SELECT 1 AS left_id, 2 AS left_amount",
+        "right_orders": "SELECT 1 AS right_id, 2 AS right_amount",
+        "down": down_sql,
+    }
+    after = {
+        "left_orders": "SELECT 1 AS left_id",
+        "right_orders": "SELECT 1 AS right_id",
+        "down": down_sql,
+    }
+
+    def manifest(sql):
+        return {
+            "metadata": {"project_name": "p"},
+            "nodes": {
+                **{
+                    nid: {
+                        "name": name,
+                        "compiled_code": sql[name],
+                        "config": {"materialized": "view"},
+                    }
+                    for name, nid in parents.items()
+                },
+                dependent: {
+                    "name": "down",
+                    "compiled_code": sql["down"],
+                    "config": {"materialized": "table", "contract": {"enforced": True}},
+                    "columns": {
+                        name: {} for name in ("left_id", "right_id", "left_amount", "right_amount")
+                    },
+                    "depends_on": {"nodes": list(parents.values())},
+                },
+            },
+            "child_map": {nid: [dependent] for nid in parents.values()},
+        }
+
+    project = _make_project(
+        tmp_path,
+        base_sql=before,
+        models_sql=after,
+        base_manifest=manifest(before),
+        manifest=manifest(after),
+    )
+    with patch.object(predictor, "apply_contract", wraps=predictor.apply_contract) as contracts:
+        assert _do_check(_make_check_args(project, fmt="json")) == 2
+
+    report = json.loads(capsys.readouterr().out)
+    assert [model["model_name"] for model in report["models"]] == list(parents)
+    for model in report["models"]:
+        assert any(
+            impact["model_name"] == "down" and impact["risk"] == "contract_violation"
+            for impact in model["downstream_impacts"]
+        )
+    assert sum(call.args[1].node_id == dependent for call in contracts.call_args_list) == 1
 
 
 @pytest.mark.parametrize(

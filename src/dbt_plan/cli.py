@@ -104,7 +104,12 @@ def _manifest_layout(target_dir: Path) -> tuple[str | None, tuple[str, ...]]:
             manifest = json.load(f)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None, ()
+    return _manifest_layout_data(target_dir, manifest)
 
+
+def _manifest_layout_data(
+    target_dir: Path, manifest: object
+) -> tuple[str | None, tuple[str, ...]]:
     if (
         not isinstance(manifest, dict)
         or not isinstance(manifest.get("nodes", {}), dict)
@@ -349,6 +354,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     identified from the manifest; only a genuinely undecidable case raises.
     """
     compiled = target_dir / "compiled"
+    raw = {}
     try:
         raw = json.loads((target_dir / "manifest.json").read_text(encoding="utf-8"))
         project = (raw.get("metadata") or {}).get("project_name")
@@ -373,7 +379,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     if not compiled.exists():
         return None
 
-    root_project, model_dirs = _manifest_layout(target_dir)
+    root_project, model_dirs = _manifest_layout_data(target_dir, raw)
     # An unreadable manifest, or one with no models: fall back to dbt's default
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
@@ -736,16 +742,14 @@ def _do_stats(args: argparse.Namespace) -> None:
             (manifest.get("metadata") or {}).get("adapter_type")
         )
         resolver = _make_table_resolver(
-            compiled_dir,
+            {f.stem: f for f in iter_model_sql(compiled_dir, model_dirs)},
             _build_relation_index(manifest, node_index, dialect=dialect),
             dialect,
-            model_dirs,
         )
         model_resolver = _make_table_resolver(
-            compiled_dir,
+            model_paths,
             _build_relation_index(manifest, sql_nodes, by_node_id=True, dialect=dialect),
             dialect,
-            sql_by_model=model_paths,
         )
         for path in model_paths.values():
             cols = extract_columns(
@@ -1238,12 +1242,9 @@ def _cascade_child_map(
 
 
 def _make_table_resolver(
-    compiled_dir,
+    sql_by_model: dict[str, Path],
     relation_index: dict[str, str],
     dialect: str,
-    model_dirs=None,
-    *,
-    sql_by_model=None,
 ):
     """Resolve a relation to the columns of the model that produces it.
 
@@ -1259,12 +1260,7 @@ def _make_table_resolver(
     aliases rather than logical names or compiled filenames.
     """
     from dbt_plan.columns import extract_columns
-    from dbt_plan.diff import iter_model_sql
 
-    if sql_by_model is None:
-        sql_by_model = (
-            {f.stem: f for f in iter_model_sql(compiled_dir, model_dirs)} if compiled_dir else {}
-        )
     cache: dict[str, list[str] | None] = {}
     in_progress: set[str] = set()
 
@@ -1561,10 +1557,6 @@ def _do_check(args: argparse.Namespace) -> int:
         and nid in node_id_index
         and node_id_index[nid].materialization == "incremental"
     }
-    # Index keys include version aliases; only node.name identifies a compiled file.
-    model_names = {node.name for node in node_index.values()}
-    base_model_names = {node.name for node in base_node_index.values()}
-
     # Manifest-only resources and configuration can change without changing SQL.
     non_sql_names: set[str] = set()
     for source, index, id_index in (
@@ -1586,6 +1578,7 @@ def _do_check(args: argparse.Namespace) -> int:
                 node = id_index.get(nid)
                 if node is not None:
                     non_sql_names.add(node.name)
+    # Index keys include version aliases; only node.name identifies a compiled file.
     model_names = {node.name for node in node_index.values()}
     base_model_names = {node.name for node in base_node_index.values()}
     current_paths = {f.stem: f for f in iter_model_sql(current_compiled, model_dirs)}
@@ -1706,19 +1699,14 @@ def _do_check(args: argparse.Namespace) -> int:
     # `select * from {{ ref(x) }}` names a relation, not a model. These let the
     # column resolver follow that reference into the other model's compiled SQL.
     current_table_columns = _make_table_resolver(
-        current_compiled,
+        current_paths,
         _build_relation_index(manifest, node_index, dialect=dialect),
         dialect,
-        model_dirs,
     )
-    base_table_columns = _make_table_resolver(
-        base_compiled,
-        _build_relation_index(
-            base_manifest or manifest, base_node_index or node_index, dialect=dialect
-        ),
-        dialect,
-        base_model_dirs,
+    base_relation_index = _build_relation_index(
+        base_manifest or manifest, base_node_index or node_index, dialect=dialect
     )
+    base_table_columns = _make_table_resolver(base_paths, base_relation_index, dialect)
 
     _log(f"Manifest: {len(node_index)} model(s) indexed")
     if base_node_index:
@@ -1730,11 +1718,10 @@ def _do_check(args: argparse.Namespace) -> int:
     # makes it ordinary. It matters because a model missing from *both* compiled
     # directories yields no diff entry, so it is never examined -- and with
     # nothing else changed that used to print "no model changes" and exit 0.
-    compiled_stems = {f.stem for f in iter_model_sql(current_compiled, model_dirs)}
     uncompiled_models = sorted(
         name
         for name in model_names
-        if name not in compiled_stems and name not in non_sql_names and name in relevant_names
+        if name not in current_paths and name not in non_sql_names and name in relevant_names
     )
     ignored_models.update(requested_ignores.intersection(uncompiled_models))
     uncompiled_models = [name for name in uncompiled_models if name not in requested_ignores]
@@ -1743,11 +1730,10 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # The base manifest distinguishes a genuinely new model from missing input.
     # A partial snapshot cannot establish safety, even when the diff says added.
-    base_stems = {f.stem for f in iter_model_sql(base_compiled, base_model_dirs)}
     missing_base = sorted(
         name
         for name in base_model_names
-        if name not in base_stems and name not in non_sql_names and name in relevant_names
+        if name not in base_paths and name not in non_sql_names and name in relevant_names
     )
     ignored_models.update(requested_ignores.intersection(missing_base))
     missing_base = [name for name in missing_base if name not in requested_ignores]
@@ -2211,18 +2197,10 @@ def _do_check(args: argparse.Namespace) -> int:
     )
     all_downstream = find_downstream_batch(list(model_node_ids.values()), cascade_child_map)
 
-    # 3c. Build compiled SQL index once (O(1) lookup instead of rglob per downstream)
-    compiled_sql_index: dict[str, Path] = {}
-    test_sql_index: dict[str, Path] = {}
-    if current_compiled:
-        for sql_file in iter_model_sql(current_compiled, model_dirs):
-            compiled_sql_index[sql_file.stem] = sql_file
-        for sql_file in iter_non_model_sql(current_compiled, model_dirs):
-            test_sql_index[sql_file.stem] = sql_file
-
-    # A partial compile can leave older test files beside current model SQL.
+    # 3c. A partial compile can leave older test files beside current model SQL.
     # Omit unverified files: cascade then reports data_test_unreadable only when
     # that test's SQL is needed, without blocking unrelated selected models.
+    test_sql_index = {f.stem: f for f in iter_non_model_sql(current_compiled, model_dirs)}
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
     results = _compilation_results(manifest_path, manifest)
     for nid, raw in manifest.get("nodes", {}).items():
@@ -2255,7 +2233,7 @@ def _do_check(args: argparse.Namespace) -> int:
         all_downstream=all_downstream,
         node_index=node_index,
         base_node_index=base_node_index,
-        compiled_sql_index=compiled_sql_index,
+        compiled_sql_index=current_paths,
         child_map=cascade_child_map,
         unit_test_index=build_unit_test_index(manifest),
         data_test_index=build_data_test_index(manifest),
@@ -2264,16 +2242,49 @@ def _do_check(args: argparse.Namespace) -> int:
         current_columns_of=current_table_columns.by_model,
         set_width_mismatch_of=set_width_mismatch_of,
         columns_read_of=_make_reference_reader(
-            compiled_sql_index,
+            current_paths,
             node_index,
             base_table_columns,
             dialect,
-            _build_relation_index(
-                base_manifest or manifest, base_node_index or node_index, dialect=dialect
-            ),
+            base_relation_index,
             model_columns=base_table_columns.by_model,
         ),
     )
+
+    @cache
+    def downstream_contract_impact(nid: str) -> DownstreamImpact | None:
+        dependent = node_id_index[nid]
+        sql = _read_diff_sql(None, current_paths.get(dependent.name))
+        columns = (
+            extract_columns(sql, dialect=dialect, table_columns=current_table_columns)
+            if sql
+            else None
+        )
+        contract = apply_contract(
+            DDLPrediction(
+                dependent.name,
+                dependent.materialization,
+                dependent.on_schema_change,
+                Safety.SAFE,
+            ),
+            dependent,
+            columns,
+            extract_cast_types(sql, dialect=dialect, table_columns=current_table_columns)
+            if sql
+            else None,
+            dialect,
+        )
+        if contract.safety == Safety.SAFE:
+            return None
+        return DownstreamImpact(
+            dependent.name,
+            dependent.materialization,
+            dependent.on_schema_change,
+            risk="contract_violation",
+            reason="; ".join(op.operation for op in contract.operations),
+            waiver_allowed=contract.known_operations,
+        )
+
     # A contract on an unchanged downstream SELECT * can break when upstream
     # columns change. Resolve its SQL independently of its declared contract.
     for pos, prediction in enumerate(predictions):
@@ -2282,38 +2293,8 @@ def _do_check(args: argparse.Namespace) -> int:
             dependent = node_id_index.get(nid)
             if dependent is None or not dependent.contract_enforced:
                 continue
-            path = compiled_sql_index.get(dependent.name)
-            sql = _read_diff_sql(None, path)
-            columns = (
-                extract_columns(sql, dialect=dialect, table_columns=current_table_columns)
-                if sql
-                else None
-            )
-            contract = apply_contract(
-                DDLPrediction(
-                    dependent.name,
-                    dependent.materialization,
-                    dependent.on_schema_change,
-                    Safety.SAFE,
-                ),
-                dependent,
-                columns,
-                extract_cast_types(sql, dialect=dialect, table_columns=current_table_columns)
-                if sql
-                else None,
-                dialect,
-            )
-            if contract.safety != Safety.SAFE:
-                impacts.append(
-                    DownstreamImpact(
-                        dependent.name,
-                        dependent.materialization,
-                        dependent.on_schema_change,
-                        risk="contract_violation",
-                        reason="; ".join(op.operation for op in contract.operations),
-                        waiver_allowed=contract.known_operations,
-                    )
-                )
+            if impact := downstream_contract_impact(nid):
+                impacts.append(impact)
         if len(impacts) != len(prediction.downstream_impacts):
             predictions[pos] = _replace(
                 prediction,
