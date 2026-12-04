@@ -42,6 +42,26 @@ def _mock_config(compile_command: str = "dbt compile"):
     return cfg
 
 
+@pytest.mark.parametrize("selector", ["tag:nightly", "orders,tag:nightly"])
+def test_run_rejects_malformed_select_before_preparing_baseline(tmp_path, capsys, selector):
+    baseline = tmp_path / ".dbt-plan" / "base"
+    baseline.mkdir(parents=True)
+    saved = {"provenance.json": b'{"baseline":"original"}\n', "orders.sql": b"select id, tax"}
+    for name, content in saved.items():
+        (baseline / name).write_bytes(content)
+
+    args = _make_run_args(str(tmp_path), format="json", select=selector)
+    with patch("subprocess.run") as subprocess_run, patch("dbt_plan.cli._do_snapshot") as snapshot:
+        assert _do_run(args) == 3
+        subprocess_run.assert_not_called()
+        snapshot.assert_not_called()
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Error: --select does not support tag:nightly." in output.err
+    assert {path.name: path.read_bytes() for path in baseline.iterdir()} == saved
+
+
 # ===========================================================================
 # 1. shlex.split safety
 # ===========================================================================
