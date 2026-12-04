@@ -151,3 +151,48 @@ class TestCompiledNames:
     def test_version_family_is_not_implicitly_expanded(self, index):
         # The caller rejects this unresolved name and explains explicit version selection.
         assert _expand_selection("orders", {}, index) == ({"orders"}, [])
+
+
+class TestCombiningMarkSelectors:
+    def test_exact_nfc_and_nfd_stems_resolve_independently_with_graph_and_unions(self):
+        nfd = "cafe\u0301"
+        nfc = "caf\u00e9"
+        nodes = build_model_id_index(
+            {
+                "metadata": {"project_name": "p"},
+                "nodes": {
+                    f"model.p.{nfd}": {"name": nfd, "path": f"{nfd}.sql", "config": {}},
+                    f"model.p.{nfc}": {"name": nfc, "path": f"{nfc}.sql", "config": {}},
+                    "model.p.downstream": {
+                        "name": "downstream",
+                        "path": "downstream.sql",
+                        "config": {},
+                    },
+                },
+            }
+        )
+        children = {f"model.p.{nfd}": ["model.p.downstream"]}
+
+        assert _expand_selection(nfd, children, nodes) == ({nfd}, [])
+        assert _expand_selection(nfc, children, nodes) == ({nfc}, [])
+        assert _expand_selection(f"{nfd}+", children, nodes) == ({nfd, "downstream"}, [])
+        assert _expand_selection("+downstream", children, nodes) == ({nfd, "downstream"}, [])
+        assert _expand_selection(f"{nfd},{nfc}", children, nodes) == ({nfd, nfc}, [])
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "",
+            "+",
+            "++",
+            "++cafe\u0301",
+            "cafe\u0301++",
+            "+\u0301",
+            "tag:cafe\u0301",
+            "cafe\u0301*",
+        ],
+    )
+    def test_invalid_operators_with_combining_marks_stay_unsupported(self, bad):
+        selected, unsupported = _expand_selection(bad, {}, {})
+        assert selected == set()
+        assert unsupported == [bad or "<empty>"]
