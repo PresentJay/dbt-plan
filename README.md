@@ -164,28 +164,34 @@ the expected finding.
 
 ### Use it with your dbt project
 
+Run these commands from your dbt project's Git checkout in the environment you
+use for `dbt compile`.
+
 ```bash
 python -m pip install dbt-plan
-dbt-plan run               # compile baseline → compile current → check
+dbt-plan run
 ```
 
-`dbt-plan run` does the whole thing in one command and needs whatever credentials your
-`dbt compile` normally needs. If your project already has compiled artifacts, use
-`dbt-plan check` directly; it only reads local files and does not connect to a warehouse.
+`dbt-plan run` compares uncommitted changes with `HEAD` and needs whatever credentials your
+`dbt compile` normally needs. To check committed changes on a branch, use
+`dbt-plan run --against main`. That uses the merge base with `main`.
 
-### The loop it is built for
+### Compile and check by hand
 
-Once you have a baseline, the inner loop is a single sub-second command. Edit a model or a
-macro, recompile, and see what `dbt run` would do — *before* running it:
+Compile the revision you want as the baseline and save its artifacts.
 
 ```bash
-dbt-plan snapshot          # once, on the revision you are changing from
-                           # ... edit models, edit macros ...
+dbt compile && dbt-plan snapshot
+```
+
+After editing, compile the current revision and compare it with that saved baseline.
+
+```bash
 dbt compile && dbt-plan check
 ```
 
-`dbt-plan check` reads local compiled artifacts. Its latency is separate from
-`dbt compile`, which can depend on your adapter, macros, and warehouse.
+If the baseline is saved and the current artifacts are already compiled, run `dbt-plan check`
+on its own. It reads local files and does not connect to a warehouse.
 See the [reproducible CLI benchmark](docs/performance.md) for measured workloads,
 raw samples, and commands to measure your machine.
 
@@ -249,8 +255,8 @@ dbt-plan check --select fct_orders+   # it and everything downstream
 
 
 `--select` accepts model names and optional upstream/downstream `+` operators;
-comma-separated terms form a union. In the next minor release, unsupported or
-unknown selections fail with exit 3. Use explicit version names such as
+comma-separated terms form a union. Unsupported or unknown selections fail with
+exit 3. Use explicit version names such as
 `fct_orders_v2`. See the [selection contract and examples](docs/selection.md).
 
 ## Scope
@@ -273,10 +279,9 @@ dbt-plan is a **static analysis warning tool**, not a runtime simulator.
 
 ## When to use it
 
-dbt-plan answers a narrower question than the warehouse-connected tools (Recce,
-SQLMesh, data-diff) and costs nothing to run, so it works as the cheap gate in
-front of them — and on the Fusion engine, which compiles without a warehouse
-connection, that includes fork pull requests where they cannot run at all.
+dbt-plan works as a file-based check before a warehouse-connected tool such as
+Recce, SQLMesh, or data-diff. A fork pull request can run the check when its CI
+job can produce or obtain compiled artifacts with the credentials available to it.
 See [use cases](docs/use-cases.md) for the comparison, real timings, and what it
 gets wrong.
 
@@ -286,7 +291,7 @@ Ideas that look useful but contradict what this tool is:
 
 | Idea | Why not |
 |------|---------|
-| INFORMATION_SCHEMA query | Requires a warehouse connection. dbt-plan reads files and nothing else, which is what lets it run wherever its input exists — including a fork's pull request, once the project compiles on Fusion. |
+| INFORMATION_SCHEMA query | Requires a warehouse connection. dbt-plan can run wherever compiled artifacts are available. |
 | Type changes on columns with no explicit `CAST` | The type is whatever the warehouse assigned, so seeing a change would mean asking it. Columns that *are* cast explicitly on both sides are compared — see below. |
 
 ## DDL Prediction Rules
@@ -473,9 +478,13 @@ Check its assignee and recent comments, then confirm ownership before starting.
 
 ## Supported
 
-- dbt-core 1.7+, and the dbt Fusion engine (verified against `2.0.0-preview.218`)
+- Python 3.10 or later. CI tests Python 3.10–3.14 on Linux and Windows.
+- The analysis CLI reads existing artifacts and needs only `sqlglot>=28.0.0`. The
+  optional `dbt` extra installs dbt Core and dbt-duckdb, each at version 1.7.0 or later.
+  The required dbt integration job uses Core 1.11.7 and dbt-duckdb 1.10.1 on Ubuntu.
+- A previous Fusion run used `2.0.0-preview.218` to compile a three-model Snowflake
+  example. [Test record](docs/use-cases.md#2-a-pull-request-from-a-fork-on-fusion)
 - Snowflake, BigQuery, Redshift, Postgres, DuckDB and other mapped adapters: dialect inferred from the manifest. Unmapped adapters fall back to Snowflake; see [analysis limits](docs/analysis-limits.md).
-- Python 3.10+
 - CTE, UNION ALL, QUALIFY, window functions, VARIANT access
 
 ## License

@@ -27,7 +27,7 @@ model inputs. Project-wide refusals also remain visible.
 
 ## Invalid selections
 
-The next minor release rejects the **entire** selection with exit 3 and an error
+The CLI rejects the **entire** selection with exit 3 and an error
 on stderr when any term is unsupported or names no model in either manifest.
 It writes no completed check report in this case, including with `--format json`.
 This also applies when no models changed and when `warning_exit_code: 0` is set.
