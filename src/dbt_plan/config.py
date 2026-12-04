@@ -328,10 +328,16 @@ class Config:
         if wec := os.environ.get("DBT_PLAN_WARNING_EXIT_CODE"):
             try:
                 val = int(wec)
-                if 0 <= val <= 255:
-                    self.warning_exit_code = val
             except ValueError:
-                pass
+                val = None
+            if val is not None and 0 <= val <= 255:
+                self.warning_exit_code = val
+            else:
+                print(
+                    f"warning: ignoring invalid DBT_PLAN_WARNING_EXIT_CODE={wec!r}; "
+                    "expected an integer from 0 to 255",
+                    file=sys.stderr,
+                )
         if cc := os.environ.get("DBT_PLAN_COMPILE_COMMAND"):
             if cc:
                 self.compile_command = cc
