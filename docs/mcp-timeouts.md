@@ -54,6 +54,9 @@ The limit applies only to `plan` (`dbt-plan check`). It does not limit `snapshot
 which mutates the baseline and needs separate recovery semantics, or the standalone
 CLI. This feature adds no compile tool, warehouse access, or runtime dependency.
 
+An MCP request cancellation or stdio shutdown also stops the active `plan` child.
+The server reaps its direct child and discards any partial report.
+
 To verify the behavior with the optional MCP dependencies installed:
 
 ```sh
