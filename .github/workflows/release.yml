@@ -19,13 +19,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      # Verify tag matches pyproject.toml version
-      - name: Verify version consistency
+      - name: Verify release source and version
         run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "ERROR: The tagged commit must be in main's history." >&2
+            exit 1
+          fi
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           PKG_VERSION=$(python -c "
           import re
