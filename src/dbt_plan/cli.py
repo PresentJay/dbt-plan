@@ -2962,8 +2962,11 @@ def _do_run(args: argparse.Namespace) -> int:
                 cwd=str(project_dir),
             )
             if compile_base.returncode != 0:
+                diagnostic = "\n".join(
+                    output for output in (compile_base.stderr, compile_base.stdout) if output
+                )
                 print(
-                    f"Error: compile failed for baseline:\n{compile_base.stderr}",
+                    f"Error: compile failed for baseline:\n{diagnostic}",
                     file=sys.stderr,
                 )
                 return ERROR_EXIT_CODE
@@ -3005,8 +3008,11 @@ def _do_run(args: argparse.Namespace) -> int:
         cwd=str(project_dir),
     )
     if compile_curr.returncode != 0:
+        diagnostic = "\n".join(
+            output for output in (compile_curr.stderr, compile_curr.stdout) if output
+        )
         print(
-            f"Error: compile failed for current:\n{compile_curr.stderr}",
+            f"Error: compile failed for current:\n{diagnostic}",
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
