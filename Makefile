@@ -10,16 +10,16 @@ test-cov:
 	uv run --extra test pytest --cov=dbt_plan --cov-report=term-missing
 
 lint:
-	uv run ruff check src/ tests/
+	uv run --extra dev ruff check src/ tests/
 
 format:
-	uv run ruff format src/ tests/
+	uv run --extra dev ruff format src/ tests/
 
 format-check:
-	uv run ruff format --check src/ tests/
+	uv run --extra dev ruff format --check src/ tests/
 
 dev:
-	uv sync --extra test --extra dbt
+	uv sync --extra dev --extra dbt --extra mcp
 
 clean:
 	rm -rf .venv .pytest_cache src/*.egg-info
