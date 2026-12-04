@@ -55,9 +55,12 @@ def test_stdio_describes_baseline_writes_and_preserves_selector_presence(tmp_pat
     from mcp.client.stdio import stdio_client
 
     manifest = _manifest({"orders": {}})
-    _write(tmp_path, {"orders": "SELECT a, b FROM raw"}, manifest)
+    model = manifest["nodes"]["model.p.orders"]
+    model["compiled_code"] = "SELECT a, b FROM raw"
+    _write(tmp_path, {"orders": model["compiled_code"]}, manifest)
     assert mcp_server.snapshot(str(tmp_path))["ok"]
-    _write(tmp_path, {"orders": "SELECT a FROM raw"}, manifest)
+    model["compiled_code"] = "SELECT a FROM raw"
+    _write(tmp_path, {"orders": model["compiled_code"]}, manifest)
 
     async def inspect_tools():
         params = StdioServerParameters(
@@ -68,29 +71,31 @@ def test_stdio_describes_baseline_writes_and_preserves_selector_presence(tmp_pat
             },
         )
         with anyio.fail_after(30):
-            async with stdio_client(params) as (read, write):
-                async with ClientSession(read, write) as client:
-                    await client.initialize()
-                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-                    plan_tool = tools["plan"]
-                    snapshot_tool = tools["snapshot"]
-                    assert plan_tool.annotations.read_only_hint is True
-                    assert set(plan_tool.input_schema["properties"]) == {
-                        "project_dir",
-                        "dialect",
-                        "select",
-                        "target_dir",
-                    }
-                    assert snapshot_tool.annotations.read_only_hint is False
-                    assert "replace" in snapshot_tool.description.lower()
-                    args = {"project_dir": str(tmp_path)}
-                    omitted = await client.call_tool("plan", args)
-                    assert omitted.structured_content["verdict"] == "destructive"
-                    assert json.loads(omitted.content[0].text) == omitted.structured_content
-                    empty = await client.call_tool("plan", {**args, "select": ""})
-                    assert empty.structured_content["verdict"] == "error"
-                    assert "--select" in empty.structured_content["error"]
-                    assert "models" not in empty.structured_content
+            async with (
+                stdio_client(params) as (read, write),
+                ClientSession(read, write) as client,
+            ):
+                await client.initialize()
+                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                plan_tool = tools["plan"]
+                snapshot_tool = tools["snapshot"]
+                assert plan_tool.annotations.read_only_hint is True
+                assert set(plan_tool.input_schema["properties"]) == {
+                    "project_dir",
+                    "dialect",
+                    "select",
+                    "target_dir",
+                }
+                assert snapshot_tool.annotations.read_only_hint is False
+                assert "replace" in snapshot_tool.description.lower()
+                args = {"project_dir": str(tmp_path)}
+                omitted = await client.call_tool("plan", args)
+                assert omitted.structured_content["verdict"] == "destructive"
+                assert json.loads(omitted.content[0].text) == omitted.structured_content
+                empty = await client.call_tool("plan", {**args, "select": ""})
+                assert empty.structured_content["verdict"] == "error"
+                assert "--select" in empty.structured_content["error"]
+                assert "models" not in empty.structured_content
 
     anyio.run(inspect_tools)
 
