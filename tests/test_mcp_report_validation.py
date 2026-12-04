@@ -197,6 +197,13 @@ def test_valid_report_does_not_mask_execution_error(monkeypatch):
     assert out == {"verdict": "error", "error": "dbt-plan exited 3"}
 
 
+@pytest.mark.parametrize("code", [-15, 3, 7, 256])
+def test_warning_report_does_not_mask_an_unexpected_exit(monkeypatch, code):
+    monkeypatch.delenv("DBT_PLAN_WARNING_EXIT_CODE", raising=False)
+    out = plan_output(monkeypatch, json.dumps(report("warning")), code)
+    assert out == {"verdict": "error", "error": f"dbt-plan exited {code}"}
+
+
 def test_deeply_nested_json_is_a_structured_error(monkeypatch):
     out = plan_output(monkeypatch, "[" * 2000 + "]" * 2000)
     assert out["verdict"] == "error"

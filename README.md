@@ -215,6 +215,10 @@ list naming everything dbt-plan declined to judge. That separation is the point:
 reading "safe" may still glance at the diff, an agent reading it proceeds, so a
 non-empty `refusals` must never be collapsed into the verdict.
 
+`exit_code` records the CLI's configured exit policy. `verdict` uses the report's
+severity, including review findings when a warning exit is permitted.
+`snapshot` replaces the saved baseline with the selected project's compiled artifacts.
+
 Both tools accept `target_dir` when dbt writes artifacts outside the default `target/`,
 for example `plan(project_dir=".", target_dir="build")`.
 

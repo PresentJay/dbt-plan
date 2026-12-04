@@ -11,6 +11,8 @@ protocol, and tests/test_invariants.py forbids both in the analysis core.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,6 +47,52 @@ def _write(root: Path, sql: dict[str, str], manifest: dict, target_dir: str = "t
     for name, body in sql.items():
         (d / f"{name}.sql").write_text(body, encoding="utf-8")
     (root / target_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_stdio_describes_baseline_writes_and_preserves_selector_presence(tmp_path):
+    import anyio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    manifest = _manifest({"orders": {}})
+    _write(tmp_path, {"orders": "SELECT a, b FROM raw"}, manifest)
+    assert mcp_server.snapshot(str(tmp_path))["ok"]
+    _write(tmp_path, {"orders": "SELECT a FROM raw"}, manifest)
+
+    async def inspect_tools():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-c", "from dbt_plan_mcp.server import main; main()"],
+            env={
+                key: value for key, value in os.environ.items() if not key.startswith("DBT_PLAN_")
+            },
+        )
+        with anyio.fail_after(30):
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    plan_tool = tools["plan"]
+                    snapshot_tool = tools["snapshot"]
+                    assert plan_tool.annotations.read_only_hint is True
+                    assert set(plan_tool.input_schema["properties"]) == {
+                        "project_dir",
+                        "dialect",
+                        "select",
+                        "target_dir",
+                    }
+                    assert snapshot_tool.annotations.read_only_hint is False
+                    assert "replace" in snapshot_tool.description.lower()
+                    args = {"project_dir": str(tmp_path)}
+                    omitted = await client.call_tool("plan", args)
+                    assert omitted.structured_content["verdict"] == "destructive"
+                    assert json.loads(omitted.content[0].text) == omitted.structured_content
+                    empty = await client.call_tool("plan", {**args, "select": ""})
+                    assert empty.structured_content["verdict"] == "error"
+                    assert "--select" in empty.structured_content["error"]
+                    assert "models" not in empty.structured_content
+
+    anyio.run(inspect_tools)
 
 
 class TestVerdicts:
@@ -88,7 +136,7 @@ class TestRefusalsSurvive:
     """Each of these would be reported as `safe` by a wrapper that collapsed them."""
 
     @pytest.mark.parametrize("problem", ["missing", "corrupt"])
-    @pytest.mark.parametrize("warning_exit_code", [0, 2])
+    @pytest.mark.parametrize("warning_exit_code", [0, 1, 2, 7])
     def test_baseline_problem_survives_the_cli_round_trip(
         self, tmp_path, problem, warning_exit_code
     ):
