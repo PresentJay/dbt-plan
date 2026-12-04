@@ -69,8 +69,10 @@ DBT_PLAN_FAIL_ON=never dbt-plan check --format json
 
 The Action's `fail-on: destructive|warning|never` and generated workflow's
 `FAIL_ON` own the CI gate. Their analysis and rendering calls override the new
-file/environment `fail_on` setting while retaining legacy `warning_exit_code`
-and resource acknowledgements. In particular, `warning_exit_code: 0` still opts
+file/environment `fail_on` setting while retaining resource acknowledgements.
+With `warning_exit_code: 1`, the wrappers use 2 for warnings so that code 1
+continues to identify an active destructive finding. Direct CLI calls retain
+the configured code. `warning_exit_code: 0` still opts
 out of warnings even when the Action input is `warning`. This differs deliberately
 from the explicit CLI `--fail-on warning`, which forces warnings to fail.
 The wrappers set the override before reading configuration; an invalid lower

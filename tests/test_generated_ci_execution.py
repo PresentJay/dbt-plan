@@ -289,6 +289,49 @@ def test_ci_owns_policy(tmp_path, environment, wrapper, policy, lower, risk, war
 
 
 @pytest.mark.parametrize("wrapper", ["action", "generated"])
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_warning_code_one_is_distinct_from_an_active_drop(
+    tmp_path, environment, wrapper, acknowledged
+):
+    from tests.test_fail_on import project_with_risk
+
+    project = project_with_risk(tmp_path, "destructive")
+    path = project / "target/manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["nodes"]["model.p.uncompiled"] = {
+        "name": "uncompiled",
+        "resource_type": "model",
+        "config": {"materialized": "table"},
+    }
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    environment.update(
+        DBT_PLAN_WARNING_EXIT_CODE="1",
+        DBT_PLAN_ACKNOWLEDGE="orders" if acknowledged else "",
+        TARGET_DIR="target",
+        DIALECT="",
+        SUMMARY="false",
+    )
+    checked = (
+        shell(action_script("Check"), project, environment)
+        if wrapper == "action"
+        else execute("Check current", project, environment, "git() { :; }; dbt() { :; };\n")
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    captured = outputs(environment)
+    assert captured["verdict"] == "destructive"
+    assert captured["exit-code"] == ("2" if acknowledged else "1")
+    environment.update(
+        CODE=captured["exit-code"], VERDICT=captured["verdict"], FAIL_ON="destructive"
+    )
+    gated = (
+        shell(action_script("Gate"), project, environment)
+        if wrapper == "action"
+        else execute("Gate", project, environment)
+    )
+    assert gated.returncode == (0 if acknowledged else 1), gated.stdout + gated.stderr
+
+
+@pytest.mark.parametrize("wrapper", ["action", "generated"])
 @pytest.mark.parametrize("risk", ["destructive", "parse"])
 def test_ci_raw_verdict_survives_policy(tmp_path, environment, wrapper, risk):
     from tests.test_fail_on import project_with_risk
