@@ -35,7 +35,7 @@ dbt-plan은 `dbt run` 전에 위험을 경고하는 **정적 분석 도구**다.
 - 하위 모델 cascade 영향 분석 (broken ref, build failure, SELECT * 상속 컬럼 손실)
 - 하위 unit test 픽스처 컬럼 검사, 하위 exposure 소유자 표시
 - materialization/on_schema_change 설정 변경 감지
-- enforced contract 위반 감지 (컬럼 이름만, data_type 비교는 범위 밖)
+- enforced contract 위반 감지 (컬럼 이름과 SQL의 명시적 CAST에서 확인한 타입 계열)
 
 ### DO NOT (범위 밖)
 - `dbt run` 시뮬레이션 — 런타임 동작은 범위 밖
@@ -60,10 +60,7 @@ src/dbt_plan/
 
 ## Development
 
-```bash
-uv sync --extra test
-make test
-```
+[CONTRIBUTING.md의 개발 환경 설정](CONTRIBUTING.md#development-setup)을 따른다.
 
 ## Rules
 
@@ -91,7 +88,7 @@ make test
 | any | (model removed) | MODEL REMOVED | DESTRUCTIVE |
 | any | (unknown osc) | UNKNOWN on_schema_change | WARNING |
 | materialized_view/custom | (사용자가 안 씀) | UNKNOWN materialization | WARNING |
-| any | (contract enforced) | CONTRACT VIOLATION (이름 불일치, 추가/삭제 양쪽) | WARNING |
+| any | (contract enforced) | CONTRACT VIOLATION (컬럼 누락·추가, 명시적 CAST의 타입 계열 불일치) | WARNING |
 | materialized_view / custom | (no osc set) | UNKNOWN materialization | WARNING |
 | materialized_view / custom | (osc set) | follows incremental rules | per osc |
 
@@ -101,7 +98,7 @@ make test
 make test                    # all tests
 make test-cov                # with coverage
 make lint                    # ruff check
-pytest tests/test_columns.py # specific module
+uv run --extra test pytest tests/test_columns.py # specific module
 ```
 
 Test fixtures in `tests/fixtures/` contain real-world compiled SQL patterns.

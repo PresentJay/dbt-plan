@@ -456,23 +456,15 @@ you install in your own dbt project.
 
 ### Architecture
 
-```
-src/dbt_plan/
-├── columns.py      # SQLGlot column extraction (multi-dialect)
-├── config.py       # .dbt-plan.yml + env var configuration
-├── predictor.py    # DDL risk assessment rules + cascade analysis
-├── manifest.py     # manifest.json parsing + downstream BFS
-├── diff.py         # compiled SQL directory comparison
-├── formatter.py    # text / GitHub markdown / JSON output
-└── cli.py          # CLI: snapshot, check, init, stats, run, ci-setup
-```
+See the [code map in CONTRIBUTING](CONTRIBUTING.md#architecture) for the CLI,
+analysis, reporting and MCP entry points.
 
 ### How to Contribute
 
 **Where to start:** the [open issues](https://github.com/PresentJay/dbt-plan/issues),
 particularly those labelled [good first issue](https://github.com/PresentJay/dbt-plan/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 Each starter issue has an agreed scope, expected results and validation commands.
-Check its assignee and recent comments, then confirm ownership before starting.
+Check its assignee, recent comments and related open PRs, including drafts.
 
 **Design decisions:** See [docs/design-notes.md](docs/design-notes.md).
 
