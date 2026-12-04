@@ -58,6 +58,19 @@ def _count(value: Any, expected: int, path: str) -> None:
         raise ReportValidationError(f"{path}: count does not match model entries")
 
 
+def _valid_qualified_resource_id(uid: str) -> bool:
+    if any(ord(c) < 32 or ord(c) == 127 or c in "/\\:" for c in uid):
+        return False
+    parts = uid.split(".")
+    if len(parts) < 3 or not all(parts):
+        return False
+    if any(any(c.isspace() for c in seg) for seg in parts[:2]):
+        return False
+    return all(
+        seg == seg.strip() and not any(c.isspace() and c != " " for c in seg) for seg in parts[2:]
+    )
+
+
 def _validate_finding(fact: Any, path: str) -> None:
     _fields(
         fact,
@@ -106,11 +119,7 @@ def _validate_finding(fact: Any, path: str) -> None:
                 raise ReportValidationError(f"{path}.{field}.name: empty resource name")
             ids = ref["candidates"] + ([ref["unique_id"]] if ref["unique_id"] is not None else [])
             for uid in ids:
-                if (
-                    len(uid.split(".")) < 3
-                    or not all(uid.split("."))
-                    or any(c.isspace() or ord(c) < 32 or c in "/\\:" for c in uid)
-                ):
+                if not _valid_qualified_resource_id(uid):
                     raise ReportValidationError(f"{path}.{field}: invalid qualified resource ID")
             if ref["unique_id"] is not None and ref["candidates"] != [ref["unique_id"]]:
                 raise ReportValidationError(f"{path}.{field}: inconsistent resource candidates")
@@ -279,11 +288,7 @@ def _graph_resource(ref: Any, path: str, *, nullable: bool = False) -> None:
     if not ref["name"]:
         raise ReportValidationError(f"{path}: empty resource name")
     for uid in ref["candidates"] + ([ref["unique_id"]] if ref["unique_id"] is not None else []):
-        if (
-            len(uid.split(".")) < 3
-            or not all(uid.split("."))
-            or any(c.isspace() or ord(c) < 32 or c in "/\\:" for c in uid)
-        ):
+        if not _valid_qualified_resource_id(uid):
             raise ReportValidationError(f"{path}: invalid qualified resource ID")
     if ref["unique_id"] is not None and ref["candidates"] != [ref["unique_id"]]:
         raise ReportValidationError(f"{path}: inconsistent resource candidates")
