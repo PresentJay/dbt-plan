@@ -10,3 +10,13 @@ aspirational.
 __all__ = ["__version__"]
 
 from dbt_plan import __version__
+
+
+def main() -> None:
+    try:
+        from dbt_plan_mcp.server import main as serve
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"anyio", "mcp", "mcp.server.mcpserver"}:
+            raise
+        raise SystemExit('MCP support requires: python -m pip install "dbt-plan[mcp]"') from None
+    serve()
