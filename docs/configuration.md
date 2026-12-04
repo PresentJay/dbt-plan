@@ -138,15 +138,18 @@ no_color: false
 verbose: false
 ```
 
+From the repository root, point the check at both sample revisions.
+
 ```bash
-DBT_PLAN_FORMAT=json dbt-plan check
+DBT_PLAN_FORMAT=json dbt-plan check \
+  --base-dir "$PWD/examples/sample-project/base" \
+  --project-dir examples/sample-project/current
 ```
 
-The JSON environment invocation above runs the checked-in sample project demo
-described in the
-[first-contribution guide](first-contribution.md); its destructive finding
-intentionally exits 1, and the JSON is still usable (see
-[the exit-code contract](exit-codes.md)).
+The absolute baseline path locates the sample from the repository root. A relative
+`--base-dir` is resolved under `--project-dir`. This sample produces a destructive
+finding, exits 1, and writes the completed JSON report to stdout.
+[Exit-code contract](exit-codes.md)
 
 ### Precedence rules
 
@@ -171,15 +174,16 @@ case-insensitive).
 
 ## Exit Codes
 
-| Code | Safety | Description | CI 동작 |
-|------|--------|-------------|---------|
-| 0 | SAFE | 안전한 변경 (CREATE OR REPLACE, ADD COLUMN) | 통과 |
+| 기본 코드 | 판정 | 설명 | CI 동작 |
+|-----------|------|------|---------|
+| 0 | 정책상 통과 | 설정이 검사 결과를 허용함 | 통과 |
 | 1 | DESTRUCTIVE | 파괴적 변경 (DROP COLUMN, MODEL REMOVED) | merge 차단 |
 | 2 | WARNING | SQL 분석의 불확실성 또는 잠재적 빌드 실패 | 기본 CLI에서는 실패; CI 정책에 따라 허용 |
 | 3 | ERROR | 입력·컴파일·복원·내부 오류로 실행을 완료하지 못함 | 차단 |
 
-다음 마이너 릴리스부터 적용하는 변경입니다. `warning_exit_code`의 기본값은 2이며,
-실행 오류에 쓰는 3은 경고 코드로 설정할 수 없습니다. [이전 버전에서 전환하기](exit-codes.md)를 참고하세요.
+0.16.0부터 코드 3은 실행 오류 전용입니다. `warning_exit_code`로 경고의 종료 코드를
+바꿀 수 있습니다. 종료 코드 0이어도 보고서에 경고나 정책상 허용된 파괴적 변경이 담길 수 있습니다.
+[종료 코드와 전환 방법](exit-codes.md)
 
 ## 디렉토리 구조
 
@@ -321,11 +325,10 @@ matching findings.
 | `skipped_models` | string array | Compiled models not found in the manifest. |
 | `uncompiled_models` | string array | Manifest models with no compiled SQL. |
 
-An additional top-level `baseline_problem` string is present only when the
-snapshot manifest is missing (`"missing"`) or cannot be read (`"corrupt"`).
-Deleted-model and baseline-configuration checks cannot be trusted in that state;
-recreate the snapshot from the intended baseline revision before relying on the
-report. The field is omitted when the baseline is readable.
+An optional top-level `baseline_problem` string describes an incomplete baseline.
+The value can be `"missing"` or `"corrupt"` for a missing or unreadable snapshot
+manifest, or a message listing models whose baseline compiled SQL is missing.
+Recreate the snapshot from the intended baseline revision before relying on the report.
 
 Refusal fields must be inspected even when `summary.total` is zero or a configured
 `warning_exit_code: 0` makes the command exit successfully. No changed models is
