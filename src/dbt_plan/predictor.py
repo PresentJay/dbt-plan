@@ -19,10 +19,11 @@ class Safety(Enum):
 
 @dataclass(frozen=True)
 class DDLOperation:
-    """A single DDL operation that will be executed."""
+    """An operation or column change to display in the DDL report."""
 
     operation: str  # "CREATE OR REPLACE TABLE", "ADD COLUMN", "DROP COLUMN", etc.
     column: str | None = None  # column name for ADD/DROP
+    informational: bool = field(default=False, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -238,8 +239,11 @@ def predict_ddl(
             safety=Safety.WARNING,
             operations=[
                 DDLOperation("REVIEW REQUIRED (snapshot)"),
-                *[DDLOperation("ADD COLUMN", col) for col in snapshot_added],
-                *[DDLOperation("DROP COLUMN", col) for col in snapshot_removed],
+                *[DDLOperation("ADD COLUMN", col, informational=True) for col in snapshot_added],
+                *[
+                    DDLOperation("DROP COLUMN", col, informational=True)
+                    for col in snapshot_removed
+                ],
             ],
             columns_added=snapshot_added,
             columns_removed=snapshot_removed,
@@ -276,8 +280,8 @@ def predict_ddl(
                 DDLOperation(reason),
                 # Carry the diff anyway: "unknown" with nothing attached tells a
                 # reviewer nothing about what to go and look at.
-                *[DDLOperation("ADD COLUMN", col) for col in unknown_added],
-                *[DDLOperation("DROP COLUMN", col) for col in unknown_removed],
+                *[DDLOperation("ADD COLUMN", col, informational=True) for col in unknown_added],
+                *[DDLOperation("DROP COLUMN", col, informational=True) for col in unknown_removed],
             ],
             columns_added=unknown_added,
             columns_removed=unknown_removed,

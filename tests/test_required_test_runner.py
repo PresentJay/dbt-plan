@@ -26,3 +26,14 @@ def test_required_suite(tmp_path, body, expected):
         [sys.executable, str(RUNNER), "-q", str(test)], capture_output=True, text=True
     )
     assert result.returncode == expected, result.stdout + result.stderr
+
+
+def test_required_suite_rejects_collection_without_test_execution(tmp_path):
+    test = tmp_path / "test_sample.py"
+    test.write_text("def test_not_executed(): assert False")
+    result = subprocess.run(
+        [sys.executable, str(RUNNER), "--collect-only", "-q", str(test)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr

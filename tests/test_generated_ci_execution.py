@@ -86,6 +86,48 @@ def test_example_equals_generated_workflow():
     assert example.read_text(encoding="utf-8") == _CI_WORKFLOW
 
 
+@pytest.mark.parametrize("version", ["", "0.18.6"])
+def test_action_install_only_upgrades_an_unpinned_package(tmp_path, environment, version):
+    environment["VERSION"] = version
+    prefix = 'pip() { printf "%s\\n" "$@"; }; dbt-plan() { :; };\n'
+    result = shell(prefix + action_script("Install dbt-plan"), tmp_path, environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    suffix = [f"dbt-plan=={version}"] if version else ["--upgrade", "dbt-plan"]
+    assert result.stdout.splitlines() == ["install", "--quiet", *suffix]
+
+
+def test_action_keeps_each_invocations_report(tmp_path, environment):
+    from tests.test_fail_on import project_with_risk
+
+    shared_runner = tmp_path / "shared runner"
+    shared_runner.mkdir()
+    environment.update(
+        RUNNER_TEMP=shared_runner.as_posix(), TARGET_DIR="target", DIALECT="", SUMMARY="false"
+    )
+    report_paths = []
+    for number in (1, 2):
+        directory = tmp_path / f"project {number}"
+        directory.mkdir()
+        project = project_with_risk(directory, "destructive")
+        if number == 1:
+            (project / ".dbt-plan.yml").write_text("ignore_models: [orders]\n", encoding="utf-8")
+        environment["GITHUB_OUTPUT"] = (shared_runner / f"outputs-{number}").as_posix()
+        checked = shell(action_script("Check"), project, environment)
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+        report_paths.append(Path(outputs(environment)["report"]))
+
+    (project / "target/manifest.json").unlink()
+    environment["GITHUB_OUTPUT"] = (shared_runner / "failed-output").as_posix()
+    rejected = shell(action_script("Check"), project, environment)
+    assert rejected.returncode == 3, rejected.stdout + rejected.stderr
+    assert outputs(environment) == {}
+
+    first, second = report_paths
+    assert first != second
+    assert json.loads(first.read_text(encoding="utf-8"))["ignored_models"] == ["orders"]
+    assert json.loads(second.read_text(encoding="utf-8"))["summary"]["destructive"] == 1
+
+
 @pytest.mark.parametrize("wrapper", ["action", "generated"])
 @pytest.mark.parametrize("malformed_graph", [False, True])
 def test_graph_without_findings_cannot_bypass_validator(
@@ -286,6 +328,49 @@ def test_ci_owns_policy(tmp_path, environment, wrapper, policy, lower, risk, war
         policy != "never" and (expected_code == 1 or (policy == "warning" and expected_code != 0))
     )
     assert gated.returncode == expected, gated.stdout + gated.stderr
+
+
+@pytest.mark.parametrize("wrapper", ["action", "generated"])
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_warning_code_one_is_distinct_from_an_active_drop(
+    tmp_path, environment, wrapper, acknowledged
+):
+    from tests.test_fail_on import project_with_risk
+
+    project = project_with_risk(tmp_path, "destructive")
+    path = project / "target/manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["nodes"]["model.p.uncompiled"] = {
+        "name": "uncompiled",
+        "resource_type": "model",
+        "config": {"materialized": "table"},
+    }
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    environment.update(
+        DBT_PLAN_WARNING_EXIT_CODE="1",
+        DBT_PLAN_ACKNOWLEDGE="orders" if acknowledged else "",
+        TARGET_DIR="target",
+        DIALECT="",
+        SUMMARY="false",
+    )
+    checked = (
+        shell(action_script("Check"), project, environment)
+        if wrapper == "action"
+        else execute("Check current", project, environment, "git() { :; }; dbt() { :; };\n")
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    captured = outputs(environment)
+    assert captured["verdict"] == "destructive"
+    assert captured["exit-code"] == ("2" if acknowledged else "1")
+    environment.update(
+        CODE=captured["exit-code"], VERDICT=captured["verdict"], FAIL_ON="destructive"
+    )
+    gated = (
+        shell(action_script("Gate"), project, environment)
+        if wrapper == "action"
+        else execute("Gate", project, environment)
+    )
+    assert gated.returncode == (0 if acknowledged else 1), gated.stdout + gated.stderr
 
 
 @pytest.mark.parametrize("wrapper", ["action", "generated"])

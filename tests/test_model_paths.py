@@ -21,6 +21,8 @@ where it was declared, in `original_file_path`.
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -83,6 +85,22 @@ class TestManifestLayout:
 
 
 class TestFindCompiledDir:
+    def test_layout_reads_the_target_manifest_once(self, tmp_path):
+        target = _project(tmp_path, ("transformations",))
+        manifest = target / "manifest.json"
+        open_file = Path.open
+        reads = []
+
+        def track_manifest(path, *args, **kwargs):
+            if path == manifest:
+                reads.append(path)
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(Path, "open", track_manifest):
+            assert _find_compiled_dir(target) == (target / "compiled" / "p", ("transformations",))
+
+        assert reads == [manifest]
+
     def test_a_renamed_model_path_is_found(self, tmp_path):
         target = _project(tmp_path, ("transformations",))
         assert _find_compiled_dir(target) == (

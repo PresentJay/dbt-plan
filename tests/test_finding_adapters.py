@@ -13,7 +13,7 @@ from dbt_plan.cli import _do_check
 from dbt_plan.findings import Evidence, findings_from_result
 from dbt_plan.formatter import CheckResult, format_github, format_json, format_text
 from dbt_plan.predictor import DDLOperation, DDLPrediction, DownstreamImpact, Safety
-from dbt_plan_mcp.report_validation import ReportValidationError, validate_report
+from dbt_plan_mcp.report_validation import ReportValidationError, report_severity, validate_report
 from tests.test_cli import _make_check_args, _make_project
 
 
@@ -277,6 +277,39 @@ def test_actual_cli_to_mcp_preserves_report(tmp_path, capsys):
     assert out["verdict"] == "destructive"
     for key, value in raw.items():
         assert out[key] == value
+
+
+@pytest.mark.parametrize("materialization", ["materialized_view", "custom"])
+def test_projection_loss_with_unknown_ddl_stays_a_warning(tmp_path, capsys, materialization):
+    data = manifest()
+    data["nodes"].pop("model.shop.report")
+    node_id = "model.shop.orders"
+    node = data["nodes"][node_id]
+    node["config"]["materialized"] = materialization
+    node["unrendered_config"] = {}
+    base = copy.deepcopy(data)
+    before = "select 1 as id, 2 as book_id"
+    after = "select 1 as id"
+    base["nodes"][node_id]["compiled_code"] = before
+    node["compiled_code"] = after
+    project = _make_project(
+        tmp_path,
+        models_sql={"orders": after},
+        base_sql={"orders": before},
+        manifest=data,
+        base_manifest=base,
+    )
+
+    assert _do_check(_make_check_args(project, fmt="json")) == 2
+    report = validate_report(json.loads(capsys.readouterr().out))
+    assert report_severity(report) == "warning"
+    assert report["models"][0]["operations"][-1] == {
+        "operation": "DROP COLUMN",
+        "column": "book_id",
+    }
+    (finding,) = report["findings"]
+    assert finding["rule_code"] in {"ddl.review_required", "ddl.unknown_configuration"}
+    assert finding["columns_removed"] == ["book_id"]
 
 
 def test_empty_diff_still_has_refusals(tmp_path, capsys):

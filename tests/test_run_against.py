@@ -81,6 +81,28 @@ class TestMergeBase:
 
 
 class TestBorrowedHead:
+    def test_detach_cannot_overwrite_an_ignored_local_file(self, repo):
+        _git(repo, "checkout", "-q", "main")
+        profile = repo / "profiles.yml"
+        profile.write_text("baseline profile\n", encoding="utf-8")
+        _git(repo, "add", "profiles.yml")
+        _git(repo, "commit", "-qm", "baseline tracks a profile")
+        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "checkout", "-q", "feature")
+        (repo / ".gitignore").write_text("profiles.yml\n", encoding="utf-8")
+        _git(repo, "add", ".gitignore")
+        _git(repo, "commit", "-qm", "feature uses a private local profile")
+        profile.write_text("private local profile\n", encoding="utf-8")
+        head = _git(repo, "rev-parse", "HEAD").stdout
+
+        with pytest.raises(CheckoutError, match="profiles.yml"), borrowed_head(repo, base):
+            pytest.fail("baseline checkout must stop before replacing the local profile")
+
+        assert _head(repo) == "feature"
+        assert _git(repo, "rev-parse", "HEAD").stdout == head
+        assert profile.read_text(encoding="utf-8") == "private local profile\n"
+        assert _git(repo, "status", "--porcelain").stdout == ""
+
     def test_none_does_nothing_at_all(self, repo):
         """The default `dbt-plan run` path: no checkout, so no way to leave HEAD wrong."""
         with borrowed_head(repo, None) as ref:

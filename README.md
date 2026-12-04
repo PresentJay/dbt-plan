@@ -10,7 +10,7 @@ that changes your warehouse, not only in CI afterwards.
 
 Analyzes compiled SQL files from warehouses including Snowflake, BigQuery,
 Redshift, Postgres and DuckDB through one code path. SQL dialect support varies;
-see [analysis limits](docs/analysis-limits.md).
+see [analysis limits](https://github.com/PresentJay/dbt-plan/blob/main/docs/analysis-limits.md).
 
 ## What It Looks Like
 
@@ -159,34 +159,40 @@ bash examples/sample-project/run-example.sh
 
 The sample prints text, GitHub markdown and JSON output. It intentionally contains a
 dropped column, so the inner check reports exit code `1` (`destructive`); the example
-script itself completes successfully. See the [sample scenario](docs/use-cases.md) for
+script itself completes successfully. See the [sample scenario](https://github.com/PresentJay/dbt-plan/blob/main/docs/use-cases.md) for
 the expected finding.
 
 ### Use it with your dbt project
 
+Run these commands from your dbt project's Git checkout in the environment you
+use for `dbt compile`.
+
 ```bash
 python -m pip install dbt-plan
-dbt-plan run               # compile baseline → compile current → check
+dbt-plan run
 ```
 
-`dbt-plan run` does the whole thing in one command and needs whatever credentials your
-`dbt compile` normally needs. If your project already has compiled artifacts, use
-`dbt-plan check` directly; it only reads local files and does not connect to a warehouse.
+`dbt-plan run` compares uncommitted changes with `HEAD` and needs whatever credentials your
+`dbt compile` normally needs. To check committed changes on a branch, use
+`dbt-plan run --against main`. That uses the merge base with `main`.
 
-### The loop it is built for
+### Compile and check by hand
 
-Once you have a baseline, the inner loop is a single sub-second command. Edit a model or a
-macro, recompile, and see what `dbt run` would do — *before* running it:
+Compile the revision you want as the baseline and save its artifacts.
 
 ```bash
-dbt-plan snapshot          # once, on the revision you are changing from
-                           # ... edit models, edit macros ...
+dbt compile && dbt-plan snapshot
+```
+
+After editing, compile the current revision and compare it with that saved baseline.
+
+```bash
 dbt compile && dbt-plan check
 ```
 
-`dbt-plan check` reads local compiled artifacts. Its latency is separate from
-`dbt compile`, which can depend on your adapter, macros, and warehouse.
-See the [reproducible CLI benchmark](docs/performance.md) for measured workloads,
+If the baseline is saved and the current artifacts are already compiled, run `dbt-plan check`
+on its own. It reads local files and does not connect to a warehouse.
+See the [reproducible CLI benchmark](https://github.com/PresentJay/dbt-plan/blob/main/docs/performance.md) for measured workloads,
 raw samples, and commands to measure your machine.
 
 ### Working with a coding agent
@@ -214,6 +220,10 @@ dbt-plan-mcp                # stdio MCP server exposing `plan` and `snapshot`
 list naming everything dbt-plan declined to judge. That separation is the point: a person
 reading "safe" may still glance at the diff, an agent reading it proceeds, so a
 non-empty `refusals` must never be collapsed into the verdict.
+
+`exit_code` records the CLI's configured exit policy. `verdict` uses the report's
+severity, including review findings when a warning exit is permitted.
+`snapshot` replaces the saved baseline with the selected project's compiled artifacts.
 
 Both tools accept `target_dir` when dbt writes artifacts outside the default `target/`,
 for example `plan(project_dir=".", target_dir="build")`.
@@ -245,9 +255,9 @@ dbt-plan check --select fct_orders+   # it and everything downstream
 
 
 `--select` accepts model names and optional upstream/downstream `+` operators;
-comma-separated terms form a union. In the next minor release, unsupported or
-unknown selections fail with exit 3. Use explicit version names such as
-`fct_orders_v2`. See the [selection contract and examples](docs/selection.md).
+comma-separated terms form a union. Unsupported or unknown selections fail with
+exit 3. Use explicit version names such as
+`fct_orders_v2`. See the [selection contract and examples](https://github.com/PresentJay/dbt-plan/blob/main/docs/selection.md).
 
 ## Scope
 
@@ -269,11 +279,10 @@ dbt-plan is a **static analysis warning tool**, not a runtime simulator.
 
 ## When to use it
 
-dbt-plan answers a narrower question than the warehouse-connected tools (Recce,
-SQLMesh, data-diff) and costs nothing to run, so it works as the cheap gate in
-front of them — and on the Fusion engine, which compiles without a warehouse
-connection, that includes fork pull requests where they cannot run at all.
-See [use cases](docs/use-cases.md) for the comparison, real timings, and what it
+dbt-plan works as a file-based check before a warehouse-connected tool such as
+Recce, SQLMesh, or data-diff. A fork pull request can run the check when its CI
+job can produce or obtain compiled artifacts with the credentials available to it.
+See [use cases](https://github.com/PresentJay/dbt-plan/blob/main/docs/use-cases.md) for the comparison, real timings, and what it
 gets wrong.
 
 ## Deliberately Not Planned
@@ -282,7 +291,7 @@ Ideas that look useful but contradict what this tool is:
 
 | Idea | Why not |
 |------|---------|
-| INFORMATION_SCHEMA query | Requires a warehouse connection. dbt-plan reads files and nothing else, which is what lets it run wherever its input exists — including a fork's pull request, once the project compiles on Fusion. |
+| INFORMATION_SCHEMA query | Requires a warehouse connection. dbt-plan can run wherever compiled artifacts are available. |
 | Type changes on columns with no explicit `CAST` | The type is whatever the warehouse assigned, so seeing a change would mean asking it. Columns that *are* cast explicitly on both sides are compared — see below. |
 
 ## DDL Prediction Rules
@@ -346,10 +355,19 @@ jobs:
       - run: pip install uv
       - run: uv sync --locked
 
-      - uses: PresentJay/dbt-plan@v1
+      - uses: PresentJay/dbt-plan@v0.18.6
         with:
+          version: '0.18.6'
           compile-command: uv run --no-sync dbt compile
 ```
+
+The example pins both the Action and the Python package. Update both pins to
+the matching release when upgrading. [Release v0.18.6](https://github.com/PresentJay/dbt-plan/releases/tag/v0.18.6)
+
+The Action compares `base-ref` with the commit checked out when the Action starts.
+The default `pull_request` checkout is GitHub's merge preview. To check the PR
+head commit, set `ref: ${{ github.event.pull_request.head.sha }}` in the checkout
+step. For jobs outside `pull_request`, pass `base-ref` explicitly. [GitHub PR checkout behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)
 
 This example assumes a checked-in `uv.lock` with your dbt adapter included. The
 virtual environment lives outside the checkout so changing revisions cannot replace
@@ -367,24 +385,22 @@ credentials to code from any fork.
 | `project-dir` | `.` | dbt project directory. |
 | `target-dir` | `target` | dbt artifact directory relative to `project-dir`; set this when dbt writes to a custom path such as `build`. |
 | `dialect` | empty | Preserve CLI configuration and manifest adapter detection, then fall back to `snowflake`. Set only to override the project. |
-| `version` | latest | Pin a dbt-plan release. |
+| `version` | latest compatible release | Install an exact dbt-plan package version when set. |
 | `fail-on` | `destructive` | Or `warning`, or `never`. |
 | `summary` | `true` | Write the report to the job step summary. |
 
 Outputs `verdict` (`safe` / `destructive` / `warning`), `exit-code`, and `report`
 (path to the JSON report), so a later step can comment on the PR or open a ticket.
 
-For a workflow you own outright rather than a wrapped action, `dbt-plan ci-setup`
-generates one with credential wiring and least-privilege notes inline. The next-minor
-generator supports `pyproject.toml`/`uv.lock` and `requirements.txt`, installs dbt and
+`dbt-plan ci-setup` generates a workflow with credential wiring and least-privilege
+notes inline. It supports `pyproject.toml`/`uv.lock` and `requirements.txt`, installs dbt and
 dbt-plan in one environment, and separates summary rendering from its gate. The default
 `FAIL_ON: destructive` allows warnings but always blocks execution errors. Regenerate
-existing workflows to adopt it; see [docs/ci-integration.md](docs/ci-integration.md).
+existing workflows to adopt it. [CI integration guide](https://github.com/PresentJay/dbt-plan/blob/main/docs/ci-integration.md)
 
 ## Exit codes
 
-The next minor release separates execution failures from review findings (a breaking
-change from 0.15.x). This contract is implemented on main and is not yet released.
+Starting with v0.16.0, execution failures and review findings use separate exit codes.
 
 | Code | Meaning |
 |---|---|
@@ -396,7 +412,7 @@ change from 0.15.x). This contract is implemented on main and is not yet release
 `warning_exit_code` still controls review findings; its default remains `2`.
 Setting it to `0` does not suppress execution errors. Code `3` is reserved and cannot
 be used for warnings. The Action fails on execution errors even with `fail-on: never`.
-See [the migration guide](docs/exit-codes.md) before upgrading a CI script or pinned Action.
+See [the migration guide](https://github.com/PresentJay/dbt-plan/blob/main/docs/exit-codes.md) before upgrading a CI script or pinned Action.
 
 ## How It Works
 
@@ -424,9 +440,9 @@ flowchart TD
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, TDD workflow, and coding rules.
+See [CONTRIBUTING.md](https://github.com/PresentJay/dbt-plan/blob/main/CONTRIBUTING.md) for development setup, TDD workflow, and coding rules.
 
-**First contribution?** [Choose a small, ready task](docs/first-contribution.md):
+**First contribution?** [Choose a small, ready task](https://github.com/PresentJay/dbt-plan/blob/main/docs/first-contribution.md):
 SQL fixtures, documentation or a sample-script fix, with exact expected results
 and no warehouse credentials required.
 
@@ -434,37 +450,34 @@ and no warehouse credentials required.
 updated status comment with the tested commit, approval waits, and links to failed
 jobs. Comment `/ci` to refresh it, or `/ci retry` to retry a transient failure.
 External contributions still need a maintainer's execution approval; retrying does
-not bypass it. See [commands and limits](CONTRIBUTING.md#checking-ci-on-your-pull-request).
+not bypass it. See [commands and limits](https://github.com/PresentJay/dbt-plan/blob/main/CONTRIBUTING.md#checking-ci-on-your-pull-request).
 This helper is for contributions to dbt-plan itself, separate from the GitHub Action
 you install in your own dbt project.
 
 ### Architecture
 
-```
-src/dbt_plan/
-├── columns.py      # SQLGlot column extraction (multi-dialect)
-├── config.py       # .dbt-plan.yml + env var configuration
-├── predictor.py    # DDL risk assessment rules + cascade analysis
-├── manifest.py     # manifest.json parsing + downstream BFS
-├── diff.py         # compiled SQL directory comparison
-├── formatter.py    # text / GitHub markdown / JSON output
-└── cli.py          # CLI: snapshot, check, init, stats, run, ci-setup
-```
+See the [code map in CONTRIBUTING](https://github.com/PresentJay/dbt-plan/blob/main/CONTRIBUTING.md#architecture) for the CLI,
+analysis, reporting and MCP entry points.
 
 ### How to Contribute
 
 **Where to start:** the [open issues](https://github.com/PresentJay/dbt-plan/issues),
 particularly those labelled [good first issue](https://github.com/PresentJay/dbt-plan/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 Each starter issue has an agreed scope, expected results and validation commands.
-Check its assignee and recent comments, then confirm ownership before starting.
+Check its assignee, recent comments and related open PRs, including drafts.
 
-**Design decisions:** See [docs/design-notes.md](docs/design-notes.md).
+See [design notes](https://github.com/PresentJay/dbt-plan/blob/main/docs/design-notes.md).
 
 ## Supported
 
-- dbt-core 1.7+, and the dbt Fusion engine (verified against `2.0.0-preview.218`)
-- Snowflake, BigQuery, Redshift, Postgres, DuckDB and other mapped adapters: dialect inferred from the manifest. Unmapped adapters fall back to Snowflake; see [analysis limits](docs/analysis-limits.md).
-- Python 3.10+
+- Python 3.10 or later. CI tests Python 3.10–3.14 on Linux and Windows.
+- The analysis CLI reads existing artifacts and needs only `sqlglot>=28.0.0`. The
+  optional `dbt` extra installs dbt Core and dbt-duckdb, each at version 1.7.0 or later.
+  The required dbt integration job uses Core 1.11.7 and dbt-duckdb 1.10.1 on Ubuntu.
+- A previous Fusion run used `2.0.0-preview.218` to compile a three-model Snowflake
+  example. [Test record](https://github.com/PresentJay/dbt-plan/blob/main/docs/use-cases.md#2-a-pull-request-from-a-fork-on-fusion)
+- The manifest selects the dialect for Snowflake, BigQuery, Redshift, Postgres, DuckDB and
+  other mapped adapters. Unmapped adapters fall back to Snowflake. [Analysis limits](https://github.com/PresentJay/dbt-plan/blob/main/docs/analysis-limits.md)
 - CTE, UNION ALL, QUALIFY, window functions, VARIANT access
 
 ## License
@@ -472,6 +485,6 @@ Check its assignee and recent comments, then confirm ownership before starting.
 Apache-2.0
 
 For adapter dialect fallback, dbt Mesh consumers, and stars over sources or seeds,
-see [analysis limits](docs/analysis-limits.md). For CLI `compile_command` argv
+see [analysis limits](https://github.com/PresentJay/dbt-plan/blob/main/docs/analysis-limits.md). For CLI `compile_command` argv
 semantics, the Action's shell command input, and `dbt deps` setup, see
-[compile commands](docs/ci-integration.md#컴파일-명령과-dbt-패키지).
+[compile commands](https://github.com/PresentJay/dbt-plan/blob/main/docs/ci-integration.md#컴파일-명령과-dbt-패키지).

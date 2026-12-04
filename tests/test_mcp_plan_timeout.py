@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from functools import partial
 
 import pytest
 
@@ -193,3 +194,35 @@ def test_real_child_is_killed_and_reaped(monkeypatch, tmp_path, capsys):
                 child.kill()
                 child.wait()
     assert capsys.readouterr().out == ""
+
+
+def test_mcp_worker_reaps_a_cancelled_plan_child(monkeypatch):
+    import anyio
+    from mcp.server.mcpserver import Context
+
+    async def exercise():
+        started = anyio.Event()
+        children = []
+
+        async def blocked(command, **kwargs):
+            assert command[3] == "check"
+            async with await anyio.open_process(
+                [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"],
+                stdin=subprocess.PIPE,
+            ) as child:
+                children.append(child)
+                started.set()
+                await child.wait()
+
+        monkeypatch.setattr(anyio, "run_process", blocked)
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tasks:
+                # The MCP SDK dispatches sync handlers to an AnyIO worker.
+                tasks.start_soon(
+                    anyio.to_thread.run_sync, partial(server.plan, "/unused", ctx=Context())
+                )
+                await started.wait()
+                tasks.cancel_scope.cancel()
+        assert children[0].returncode is not None
+
+    anyio.run(exercise)

@@ -30,6 +30,7 @@ def stable_manifest(manifest):
         "path",
         "original_file_path",
         "raw_code",
+        "compiled",
         "compiled_code",
         "database",
         "schema",
@@ -87,6 +88,7 @@ def test_normalization_ignores_runtime_metadata_but_detects_semantic_drift():
     assert stable_manifest(changed) == stable_manifest(original)
     for field, value in [
         ("compiled_code", "select 0 as changed"),
+        ("compiled", False),
         ("unrendered_config", {"on_schema_change": "ignore"}),
         ("columns", {}),
         ("depends_on", {"nodes": []}),

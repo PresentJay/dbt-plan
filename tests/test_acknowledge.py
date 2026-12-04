@@ -55,10 +55,10 @@ class TestConfig:
         monkeypatch.setenv("DBT_PLAN_ACKNOWLEDGE", " a , b ")
         assert Config.load(tmp_path).acknowledge_models == ["a", "b"]
 
-    def test_empty_env_var_is_ignored(self, tmp_path, monkeypatch):
+    def test_empty_env_var_clears_file_acknowledgements(self, tmp_path, monkeypatch):
         (tmp_path / ".dbt-plan.yml").write_text("acknowledge_models: [from_file]\n")
         monkeypatch.setenv("DBT_PLAN_ACKNOWLEDGE", "")
-        assert Config.load(tmp_path).acknowledge_models == ["from_file"]
+        assert Config.load(tmp_path).acknowledge_models == []
 
 
 class TestTextOutput:

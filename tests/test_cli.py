@@ -1,10 +1,12 @@
 """Tests for CLI entry points — snapshot and check subcommands."""
 
 import json
+from collections import Counter
 from unittest.mock import patch
 
 import pytest
 
+from dbt_plan import cli, diff, predictor
 from dbt_plan.cli import _do_check, _do_snapshot, main
 
 
@@ -68,6 +70,132 @@ def _make_snapshot_args(project_dir, target_dir="target"):
         project_dir=str(project_dir),
         target_dir=target_dir,
     )
+
+
+def test_check_reuses_compiled_paths_and_baseline_relation_index(tmp_path, capsys):
+    before, after = "SELECT 1 AS id, 2 AS amount", "SELECT 1 AS id"
+    model = {
+        "name": "orders",
+        "config": {"materialized": "incremental"},
+        "unrendered_config": {"on_schema_change": "sync_all_columns"},
+    }
+    project = _make_project(
+        tmp_path,
+        models_sql={"orders": after},
+        base_sql={"orders": before},
+        manifest={"nodes": {"model.p.orders": {**model, "compiled_code": after}}},
+        base_manifest={"nodes": {"model.p.orders": {**model, "compiled_code": before}}},
+    )
+    scans = Counter()
+    iter_model_sql = diff.iter_model_sql
+
+    def count_model_scans(root, model_dirs):
+        scans[root] += 1
+        return iter_model_sql(root, model_dirs)
+
+    with (
+        patch.object(diff, "iter_model_sql", count_model_scans),
+        patch.object(cli, "_build_relation_index", wraps=cli._build_relation_index) as relations,
+    ):
+        assert _do_check(_make_check_args(project, fmt="json")) == 1
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["models"][0]["columns_removed"] == ["amount"]
+    assert report["models"][0]["safety"] == "destructive"
+    assert scans[project / "target/compiled/my_project"] <= 2
+    assert scans[project / ".dbt-plan/base/compiled"] <= 2
+    assert relations.call_count == 2
+
+
+def test_check_reuses_a_shared_contract_and_keeps_each_roots_impact(tmp_path, capsys):
+    parents = {"left_orders": "model.p.left_orders", "right_orders": "model.p.right_orders"}
+    dependent = "model.p.down"
+    down_sql = "SELECT l.*, r.* FROM left_orders l CROSS JOIN right_orders r"
+    before = {
+        "left_orders": "SELECT 1 AS left_id, 2 AS left_amount",
+        "right_orders": "SELECT 1 AS right_id, 2 AS right_amount",
+        "down": down_sql,
+    }
+    after = {
+        "left_orders": "SELECT 1 AS left_id",
+        "right_orders": "SELECT 1 AS right_id",
+        "down": down_sql,
+    }
+
+    def manifest(sql):
+        return {
+            "metadata": {"project_name": "p"},
+            "nodes": {
+                **{
+                    nid: {
+                        "name": name,
+                        "compiled_code": sql[name],
+                        "config": {"materialized": "view"},
+                    }
+                    for name, nid in parents.items()
+                },
+                dependent: {
+                    "name": "down",
+                    "compiled_code": sql["down"],
+                    "config": {"materialized": "table", "contract": {"enforced": True}},
+                    "columns": {
+                        name: {} for name in ("left_id", "right_id", "left_amount", "right_amount")
+                    },
+                    "depends_on": {"nodes": list(parents.values())},
+                },
+            },
+            "child_map": {nid: [dependent] for nid in parents.values()},
+        }
+
+    project = _make_project(
+        tmp_path,
+        base_sql=before,
+        models_sql=after,
+        base_manifest=manifest(before),
+        manifest=manifest(after),
+    )
+    with patch.object(predictor, "apply_contract", wraps=predictor.apply_contract) as contracts:
+        assert _do_check(_make_check_args(project, fmt="json")) == 2
+
+    report = json.loads(capsys.readouterr().out)
+    assert [model["model_name"] for model in report["models"]] == list(parents)
+    for model in report["models"]:
+        assert any(
+            impact["model_name"] == "down" and impact["risk"] == "contract_violation"
+            for impact in model["downstream_impacts"]
+        )
+    assert sum(call.args[1].node_id == dependent for call in contracts.call_args_list) == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [("check", "Could not read configuration"), ("init", "Config already exists")],
+)
+def test_dangling_project_config_link_is_an_error(tmp_path, capsys, command, message):
+    manifest = {"nodes": {"model.p.orders": {"name": "orders", "config": {}}}}
+    sql = {"orders": "select 1 as id"}
+    project = _make_project(
+        tmp_path, models_sql=sql, base_sql=sql, manifest=manifest, base_manifest=manifest
+    )
+    destination = tmp_path / "shared settings.yml"
+    link = project / ".dbt-plan.yml"
+    try:
+        link.symlink_to(destination)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symbolic links unavailable: {exc}")
+
+    with (
+        patch("sys.argv", ["dbt-plan", command, "--project-dir", str(project)]),
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+
+    output = capsys.readouterr()
+    assert error.value.code == 3
+    assert output.out == "" and message in output.err
+    assert str(link) in output.err
+    assert link.is_symlink() and not destination.exists()
+    assert not (project / ".gitignore").exists()
 
 
 class TestSnapshotPathValidation:
@@ -1088,6 +1216,22 @@ class TestInit:
         assert "node_modules/" in content
         assert ".dbt-plan/" in content
 
+    def test_appends_to_gitignore_without_decoding_existing_bytes(self, tmp_path):
+        import argparse
+
+        from dbt_plan.cli import _do_init
+
+        gitignore = tmp_path / ".gitignore"
+        original = b"# caf\xe9\r\ntarget/"
+        gitignore.write_bytes(original)
+
+        _do_init(argparse.Namespace(project_dir=str(tmp_path)))
+
+        updated = gitignore.read_bytes()
+        assert updated.startswith(original)
+        assert b"\r\ntarget/\r\n" in updated
+        assert updated.endswith(b".dbt-plan/\r\n")
+
     def test_skips_gitignore_if_entry_exists(self, tmp_path, capsys):
         """init does not duplicate .dbt-plan/ in .gitignore."""
         import argparse
@@ -1357,10 +1501,14 @@ class TestRun:
         def run_command(command, **kwargs):
             if command == ["dbt", "--version"]:
                 return subprocess.CompletedProcess(command, returncode=0)
-            if command == ["git", "status", "--porcelain"]:
+            if command[:3] == ["git", "status", "--porcelain"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="")
             if command == ["git", "rev-parse", "--short", "HEAD"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="abc123\n")
+            if command == ["git", "rev-parse", "--absolute-git-dir"]:
+                return subprocess.CompletedProcess(
+                    command, returncode=0, stdout=f"{tmp_path / '.git'}\n"
+                )
             if command == ["dbt", "compile"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
             raise AssertionError(f"Unexpected subprocess command: {command}")
@@ -1436,7 +1584,7 @@ class TestRunGitHandling:
         def run_command(command, **kwargs):
             if command == ["dbt", "--version"]:
                 return subprocess.CompletedProcess(command, returncode=0)
-            if command == ["git", "status", "--porcelain"]:
+            if command[:3] == ["git", "status", "--porcelain"]:
                 raise FileNotFoundError
             raise AssertionError(f"Unexpected subprocess command: {command}")
 
@@ -1537,6 +1685,10 @@ class TestMainDispatch:
         assert "--manifest" in check_help
         assert "--base-dir" not in run_help
         assert "--manifest" not in run_help
+        for help_text in (check_help, run_help):
+            normalized = " ".join(help_text.split())
+            assert "Findings on other resources still count." in normalized
+            assert "An empty value clears inherited acknowledgements." in normalized
 
     def test_no_subcommand_exits_zero(self):
         """Running dbt-plan with no subcommand exits with code 0."""

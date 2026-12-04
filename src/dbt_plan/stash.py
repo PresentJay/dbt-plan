@@ -68,6 +68,30 @@ def _git(project_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def worktree_status(project_dir: Path) -> subprocess.CompletedProcess[str]:
+    """List changes Git can see, excluding only this project's snapshot."""
+    return _git(
+        project_dir, "status", "--porcelain", "--untracked-files=normal", "--", *_STASH_PATHSPEC
+    )
+
+
+def _check_pending_operation(project_dir: Path) -> None:
+    result = _git(project_dir, "rev-parse", "--absolute-git-dir")
+    if result.returncode != 0:
+        raise StashError(result.stderr.strip() or "could not inspect the working tree's Git state")
+    git_dir = Path(result.stdout.removesuffix("\n"))
+    for marker, operation in (
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase or am"),
+        ("sequencer", "cherry-pick or revert"),
+    ):
+        if (git_dir / marker).exists():
+            raise StashError(f"Git {operation} in progress. Finish or abort it before retrying.")
+
+
 def current_stash_ref(project_dir: Path) -> str | None:
     """Commit id of the stash entry on top, so we can restore that exact one."""
     rev = _git(project_dir, "rev-parse", "stash@{0}")
@@ -115,6 +139,7 @@ def clean_worktree(project_dir: Path, *, has_changes: bool) -> Iterator[StashSta
     cannot be trusted as a clean baseline. Only a newly created entry belongs
     to this operation; a no-op push must never consume the user's prior stash.
     """
+    _check_pending_operation(project_dir)
     state = StashState()
     if has_changes:
         # An ignored directory is already excluded by --include-untracked.
@@ -152,6 +177,14 @@ def clean_worktree(project_dir: Path, *, has_changes: bool) -> Iterator[StashSta
             raise StashError(detail)
 
     try:
+        if has_changes:
+            remaining = worktree_status(project_dir)
+            if remaining.returncode != 0:
+                raise StashError(remaining.stderr.strip() or "could not verify the stashed tree")
+            if remaining.stdout.strip():
+                raise StashError(
+                    "git stash left changes in the working tree:\n" + remaining.stdout.rstrip()
+                )
         yield state
     except HeadRestoreError as exc:
         if state.ref is not None:
@@ -222,7 +255,15 @@ def borrowed_head(project_dir: Path, ref: str | None) -> Iterator[str | None]:
 
     try:
         # A branch can have the same name as a commit hash. ^0 asks Git for the commit.
-        checkout = _git(project_dir, "checkout", "--detach", "--quiet", f"{ref}^0", "--")
+        checkout = _git(
+            project_dir,
+            "checkout",
+            "--detach",
+            "--quiet",
+            "--no-overwrite-ignore",
+            f"{ref}^0",
+            "--",
+        )
         if checkout.returncode != 0:
             raise CheckoutError(checkout.stderr.strip())
         yield ref

@@ -21,7 +21,8 @@ contents, compilation freshness, or the safety of a change.
 When the provenance file or its `layout_version` field is absent, `check` keeps
 the existing directory-based compatibility handling:
 
-- Project root: `compiled/models/staging/orders.sql`.
+- Project root: `compiled/models/staging/orders.sql`. When the baseline
+  manifest lists model paths, use those paths to recognize this layout.
 - Older model root: `compiled/staging/orders.sql`.
 - The historical direct baseline form, such as `base/orders.sql`, also works.
 
@@ -46,9 +47,9 @@ If a versioned baseline's manifest is missing or unreadable, its model paths are
 unknown: the reader scans nested SQL without guessing the default `models`
 prefix, and `check` reports `baseline_problem: "missing"` or `"corrupt"` with
 the existing warning policy (exit 2 by default). A readable manifest that
-contradicts the directory layout still causes exit 3. Absolute paths, Windows
-drive/backslash paths, traversal, and control characters in manifest paths are
-rejected consistently across platforms.
+contradicts the directory layout still causes exit 3. Relative Windows paths
+are read with forward slashes for lookups and reports. Absolute paths, Windows
+drive paths, traversal, and control characters are rejected across platforms.
 
 Snapshot metadata is written inside the staged publication transaction, together
 with SQL and the manifest. A metadata write failure preserves the previous

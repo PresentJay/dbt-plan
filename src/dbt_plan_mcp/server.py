@@ -27,26 +27,24 @@ import subprocess
 import sys
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+import anyio
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import ToolAnnotations
 
 from dbt_plan_mcp.report_validation import ReportValidationError, report_severity, validate_report
 
 server = MCPServer(
     name="dbt-plan",
     instructions=(
-        "Predicts the DDL a dbt change will execute, before running it. Call `plan` "
-        "after editing models or macros and before `dbt run` or `dbt build`. A macro "
-        "edit is the case to be most careful about: no model file has a diff, yet every "
-        "model calling it may gain or lose columns.\n\n"
-        "Requires compiled SQL. Run `dbt compile` first; on the dbt Fusion engine that "
-        "needs no warehouse credentials.\n\n"
-        "Treat `verdict` as the answer and `refusals` as a stop sign. A non-empty "
-        "`refusals` means dbt-plan could not judge part of the project -- do not read "
-        "that as safe."
+        "Reviews dbt schema changes from compiled artifacts. Use `snapshot` on "
+        "the baseline revision to replace the saved baseline. Compile the changed "
+        "revision, then use `plan` before `dbt run` or `dbt build`.\n\n"
+        "Read `verdict` and `refusals` together. A non-empty `refusals` list identifies "
+        "parts of the project that require review. An error means the check could not complete."
     ),
 )
 
-# 0 safe, 1 destructive, 2 could not decide. Anything else is dbt-plan failing to run.
+# Use the standard codes as a fallback for reports with no raw findings.
 _VERDICTS = {0: "safe", 1: "destructive", 2: "review_required"}
 _PLAN_TIMEOUT_ENV = "DBT_PLAN_MCP_PLAN_TIMEOUT_SECONDS"
 
@@ -81,17 +79,48 @@ def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+async def _run_plan_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "-m", "dbt_plan.cli", *args]
+    seconds = _plan_timeout_seconds()
+    try:
+        with anyio.fail_after(seconds):
+            result = await anyio.run_process(command, check=False, stdin=subprocess.DEVNULL)
+    except TimeoutError as exc:
+        raise subprocess.TimeoutExpired(command, seconds) from exc
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
+    )
+
+
+def _matches_custom_warning_code(project_dir: str, code: int) -> bool:
+    if not 4 <= code <= 255:
+        return False
+    from dbt_plan.config import Config, ConfigError
+
+    try:
+        return Config.load(project_dir).warning_exit_code == code
+    except ConfigError:
+        return False
+
+
 @server.tool(
     description=(
-        "Report the DDL a dbt run would execute for the changes since the last "
-        "snapshot, without executing anything. Requires `dbt compile` to have run."
-    )
+        "Review DDL risks by comparing current compiled SQL with the saved baseline. "
+        "Use matching compiled SQL and manifest artifacts. For `select`, use comma-separated "
+        "model names with optional graph expansion, or omit it to check the project."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
 )
 def plan(
     project_dir: str,
     dialect: str | None = None,
     select: str | None = None,
     target_dir: str = "target",
+    *,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Compare compiled SQL against the baseline and report what dbt would do.
 
@@ -114,16 +143,16 @@ def plan(
     ]
     if dialect:
         args += ["--dialect", dialect]
-    if select:
+    if select is not None:
         args += ["--select", select]
 
     try:
-        result = _run_cli(args)
+        # The SDK's worker thread carries the request's cancellation scope.
+        result = anyio.from_thread.run(_run_plan_cli, args) if ctx is not None else _run_cli(args)
     except _PlanTimeoutConfigurationError as exc:
         return {"verdict": "error", "reason": "configuration_error", "error": str(exc)}
     except subprocess.TimeoutExpired as exc:
-        # subprocess.run kills and waits for its child before raising. Neither
-        # partial stdout nor stderr establishes a completed analysis.
+        # Both process runners reap their child before reporting timeouts.
         return {
             "verdict": "error",
             "reason": "timeout",
@@ -131,10 +160,7 @@ def plan(
             "error": f"dbt-plan analysis timed out after {exc.timeout} seconds",
         }
 
-    # Exit 2 means two different things: "I could not decide" and "I could not run".
-    # The CLI returns it for a review-required verdict and for a missing baseline
-    # alike, so the exit code alone cannot tell them apart. Require a complete,
-    # consistent report before interpreting the exit policy.
+    # Require a complete report before interpreting configurable exit codes.
     try:
         report = json.loads(result.stdout)
     except (ValueError, RecursionError):
@@ -152,10 +178,14 @@ def plan(
     except ReportValidationError as exc:
         return {"verdict": "error", "error": f"Invalid dbt-plan report: {exc}"}
 
-    if result.returncode not in _VERDICTS:
+    raw_severity = report_severity(report)
+    code = result.returncode
+    if code not in _VERDICTS and (
+        raw_severity == "safe" or not _matches_custom_warning_code(project_dir, code)
+    ):
         return {
             "verdict": "error",
-            "error": result.stderr.strip() or f"dbt-plan exited {result.returncode}",
+            "error": result.stderr.strip() or f"dbt-plan exited {code}",
         }
 
     # Everything dbt-plan declined to judge, kept apart from the verdict rather than
@@ -206,12 +236,11 @@ def plan(
             {"reason": "baseline_problem", "detail": report["baseline_problem"], "models": []}
         )
 
-    verdict = _VERDICTS[result.returncode]
-    # A waiver changes the exit policy, not what the analysis found.
-    raw_severity = report_severity(report)
-    if raw_severity == "destructive":
+    if raw_severity == "safe":
+        verdict = _VERDICTS[code]
+    elif raw_severity == "destructive":
         verdict = "destructive"
-    elif raw_severity == "warning" and verdict == "safe":
+    else:
         verdict = "review_required"
     # warning_exit_code is configurable, so exit 0 alone does not guarantee that
     # every model was judged. Refusals always require human review.
@@ -221,7 +250,7 @@ def plan(
     return {
         **report,
         "verdict": verdict,
-        "exit_code": result.returncode,
+        "exit_code": code,
         "summary": report["summary"],
         "models": report["models"],
         "refusals": refusals,
@@ -230,9 +259,10 @@ def plan(
 
 @server.tool(
     description=(
-        "Record the current compiled SQL as the baseline that `plan` compares "
-        "against. Run this on the revision you are changing from."
-    )
+        "Replace the saved baseline with this revision's compiled SQL and manifest "
+        "for future plan calls. Use the revision you are changing from."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
 )
 def snapshot(project_dir: str, target_dir: str = "target") -> dict[str, Any]:
     """Save compiled SQL and `manifest.json` as the comparison baseline.

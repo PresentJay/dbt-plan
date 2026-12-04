@@ -32,7 +32,17 @@ def test_unrelated_sources_cannot_hide_shared_changes(
     # and the project file. Only the shared path must affect --select orders.
     save(tmp_path, manifest, base=True)
     save(tmp_path, manifest)
-    timestamp = (tmp_path / "target/manifest.json").stat().st_mtime + 2
+    manifest_path = tmp_path / "target/manifest.json"
+    manifest_mtime = manifest_path.stat().st_mtime
+    # The synthetic compiled SQL is the selected model's only compilation
+    # evidence. With no run_results to confirm it, the freshness check falls
+    # back to file age with one second of tolerance, and write order alone left
+    # the compiled file a hair older than the manifest. On a filesystem with
+    # two-second timestamps (Windows CI) that rounds into a stale-input warning
+    # for models/orders.sql. Pin it to the manifest's own time.
+    compiled = tmp_path / "target/compiled/bookshop/models/orders.sql"
+    os.utime(compiled, (manifest_mtime, manifest_mtime))
+    timestamp = manifest_mtime + 2
     for path in source_dir.iterdir():
         os.utime(path, (timestamp, timestamp))
     if shared_path:

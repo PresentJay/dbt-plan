@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ def contents(directory):
     }
 
 
-@pytest.mark.parametrize("fault", ["sql", "manifest", "provenance"])
+@pytest.mark.parametrize("fault", ["staging", "sql", "manifest", "provenance"])
 @pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
 def test_failed_build_preserves_old_baseline(tmp_path, monkeypatch, capsys, fault, error):
     args = setup_project(tmp_path)
@@ -43,7 +44,9 @@ def test_failed_build_preserves_old_baseline(tmp_path, monkeypatch, capsys, faul
         raise error("injected build failure")
 
     with monkeypatch.context() as patch:
-        if fault == "sql":
+        if fault == "staging":
+            patch.setattr(tempfile, "mkdtemp", fail)
+        elif fault == "sql":
             patch.setattr(shutil, "copytree", fail)
         elif fault == "manifest":
             patch.setattr(shutil, "copy2", fail)

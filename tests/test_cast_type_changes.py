@@ -197,3 +197,19 @@ class TestVerdict:
         ops = [o["operation"] for o in payload["models"][0]["operations"]]
         assert code == 2
         assert any("TYPE CHANGED: unknown -> INT" in o for o in ops)
+
+    def test_changed_cast_emits_canonical_type_changed_rule_code(self, check):
+        """A supported cast type warning gets a stable rule_code without unknown_rule."""
+        code, payload = check(
+            "SELECT CAST(1 AS INT) AS id",
+            "SELECT CAST(1 AS BIGINT) AS id",
+        )
+        assert code == 2
+        assert payload["models"][0]["operations"] == [
+            {"operation": "TYPE CHANGED: INT -> BIGINT", "column": "id"}
+        ]
+        finding = next(f for f in payload["findings"] if f["rule_code"] == "ddl.type_changed")
+        assert finding["severity"] == "warning"
+        assert finding["raw_risk"] == "warning"
+        assert "unknown_rule" not in finding["uncertainty"]
+        assert finding["evidence"]["state"] == "exact"

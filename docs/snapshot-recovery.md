@@ -1,10 +1,9 @@
 # Snapshot publication and recovery
 
-`dbt-plan snapshot` builds compiled SQL, `manifest.json` (when present), and
-`provenance.json` in a unique `.dbt-plan/.snapshot-stage-*` directory. It uses the
-same filesystem as `.dbt-plan/base`. Manifest-only projects still get an empty
-`compiled/` directory. A missing manifest still produces the existing warning;
-this durability mechanism does not make an incomplete input valid for `check`.
+`dbt-plan snapshot` stages compiled SQL, `manifest.json`, `provenance.json`,
+and `inventory.json` in a unique `.dbt-plan/.snapshot-stage-*` directory on
+the same filesystem as `.dbt-plan/base`. Manifest-only projects get an empty
+`compiled/` directory. A missing manifest causes exit 3 before publication.
 
 Only after staging finishes does snapshot rename the previous `base` to
 `.dbt-plan/.snapshot-backup-*/base`, then rename the staging directory to `base`.
