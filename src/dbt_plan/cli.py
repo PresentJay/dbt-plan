@@ -197,19 +197,23 @@ def _stale_sources(
     return sorted(newer)
 
 
-def _compilation_results(manifest_path: Path, manifest: dict) -> dict | None:
+def _compilation_results(manifest_path: Path, manifest: dict, target_dir: Path) -> dict | None:
     """Execution evidence is useful only for the manifest's own invocation."""
-    # run_results and manifest must belong to the same invocation; an old file
-    # is no evidence that the current compile completed any particular model.
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
-    try:
-        report = json.loads(
-            (manifest_path.parent / "run_results.json").read_text(encoding="utf-8")
-        )
-        if invocation and (report.get("metadata") or {}).get("invocation_id") == invocation:
-            return {r.get("unique_id"): r.get("status") for r in report.get("results", [])}
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
+    if not invocation:
+        return None
+    # A manifest override may move just the manifest, leaving the matching
+    # run results beside the compiled SQL in the target directory.
+    directories = [manifest_path.parent]
+    if target_dir != manifest_path.parent:
+        directories.append(target_dir)
+    for directory in directories:
+        try:
+            report = json.loads((directory / "run_results.json").read_text(encoding="utf-8"))
+            if (report.get("metadata") or {}).get("invocation_id") == invocation:
+                return {r.get("unique_id"): r.get("status") for r in report.get("results", [])}
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
     return None
 
 
@@ -269,7 +273,14 @@ def _mismatched_baseline_models(
 
 
 def _provenance_problems(
-    project_dir, manifest_path, manifest, base_manifest, node_index, compiled_paths, relevant_names
+    project_dir,
+    manifest_path,
+    manifest,
+    base_manifest,
+    node_index,
+    compiled_paths,
+    relevant_names,
+    results,
 ):
     """Refuse incomplete/currently invalid inputs using local manifest evidence."""
     from dbt_plan.manifest import snapshot_source_is_current
@@ -277,7 +288,6 @@ def _provenance_problems(
     problems = []
     root = project_dir.resolve()
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
-    results = _compilation_results(manifest_path, manifest)
     complete_compile = results is not None and all(
         results.get(node.node_id) in ("success", "pass")
         for node in node_index.values()
@@ -508,7 +518,7 @@ def _do_snapshot(args: argparse.Namespace) -> None:
                 manifest,
                 build_model_id_index(manifest),
                 {f.stem: f for f in iter_model_sql(layout.root, layout.model_dirs)},
-                _compilation_results(manifest_src, manifest),
+                _compilation_results(manifest_src, manifest, target_dir),
             )
             if stale:
                 raise ValueError(
@@ -1184,14 +1194,13 @@ def _make_reference_reader(
 
 
 def _cascade_child_map(
-    child_map, manifest, base_manifest, nodes_by_id, paths, manifest_path, dialect
+    child_map, manifest, base_manifest, nodes_by_id, paths, manifest_path, dialect, results
 ):
     """Keep manifest selection intact; exclude proven disabled SQL from cascade only."""
     from dbt_plan.columns import comment_only_relations
 
     nodes = manifest.get("nodes", {})
     old_nodes = (base_manifest or {}).get("nodes", {})
-    results = _compilation_results(manifest_path, manifest)
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
     filtered = {nid: list(children) for nid, children in child_map.items()}
     verified = {}
@@ -1791,6 +1800,7 @@ def _do_check(args: argparse.Namespace) -> int:
     stale_sources = _stale_sources(
         project_dir, manifest_path, source_dirs, excluded_paths=unrelated_paths
     )
+    results = _compilation_results(manifest_path, manifest, target_dir)
     stale_sources += [
         path
         for path in _provenance_problems(
@@ -1801,6 +1811,7 @@ def _do_check(args: argparse.Namespace) -> int:
             node_index,
             current_paths,
             relevant_names,
+            results,
         )
         if path not in unrelated_paths
     ]
@@ -2215,6 +2226,7 @@ def _do_check(args: argparse.Namespace) -> int:
             current_paths,
             manifest_path,
             dialect,
+            results,
         )
         if predictions
         else child_map
@@ -2226,7 +2238,6 @@ def _do_check(args: argparse.Namespace) -> int:
     # that test's SQL is needed, without blocking unrelated selected models.
     test_sql_index = {f.stem: f for f in iter_non_model_sql(current_compiled, model_dirs)}
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
-    results = _compilation_results(manifest_path, manifest)
     for nid, raw in manifest.get("nodes", {}).items():
         if not nid.startswith("test."):
             continue
