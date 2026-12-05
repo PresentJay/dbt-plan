@@ -933,6 +933,40 @@ class TestSelectFilter:
             previous_stem,
         }
 
+    def test_fractional_version_stem_selection(self, tmp_path, capsys):
+        manifest = {
+            "nodes": {
+                "model.p.orders.v1.5": {
+                    "name": "orders",
+                    "path": "orders_v1.5.sql",
+                    "version": "1.5",
+                    "config": {
+                        "materialized": "incremental",
+                        "on_schema_change": "sync_all_columns",
+                    },
+                },
+            },
+            "child_map": {},
+        }
+        project_dir = _make_project(
+            tmp_path,
+            models_sql={"orders_v1.5": "select 1 as id"},
+            base_sql={"orders_v1.5": "select 1 as id, 2 as amount"},
+            manifest=manifest,
+            base_manifest=manifest,
+        )
+        code = _do_check(_make_check_args(project_dir, fmt="json", select="orders_v1.5"))
+        output = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert [row["model_name"] for row in output["models"]] == ["orders_v1.5"]
+
+        # Fractional suffix must not register bare `5` as an alias, and unknown dotted
+        # names must still be rejected as unsupported selector syntax.
+        assert _do_check(_make_check_args(project_dir, fmt="json", select="5")) == 3
+        capsys.readouterr()
+        assert _do_check(_make_check_args(project_dir, fmt="json", select="orders.v1.5")) == 3
+        capsys.readouterr()
+
     def test_select_no_match_is_an_error(self, tmp_path, capsys):
         """An unknown model is not evidence that nothing changed."""
         manifest = {
