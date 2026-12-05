@@ -274,3 +274,94 @@ def test_unversioned_fixture_uses_latest_when_two_versions_are_dependencies():
     }
     fixture = build_unit_test_index(manifest)["unit_test.p.fct.t"].fixtures[1]
     assert fixture.model == "orders_v2"
+
+
+def test_ephemeral_addition_leaves_explicit_incremental_fail_child_safe():
+    manifest = {
+        "nodes": {
+            "model.p.eph": {"name": "eph", "config": {"materialized": "ephemeral"}},
+            "model.p.fct": {
+                "name": "fct",
+                "config": {"materialized": "incremental", "on_schema_change": "fail"},
+            },
+        }
+    }
+    pred = predict_ddl("eph", "ephemeral", None, ["id", "status"], ["id", "status", "note"])
+    result = analyze_cascade_impacts(
+        predictions=[pred],
+        model_node_ids={"eph": "model.p.eph"},
+        model_cols={"eph": (["id", "status"], ["id", "status", "note"])},
+        all_downstream={"model.p.eph": ["model.p.fct"]},
+        node_index=build_node_index(manifest),
+        base_node_index={},
+        compiled_sql_index={},
+        base_columns_of=lambda _: ["id", "status"],
+        current_columns_of=lambda name: (
+            ["id", "status", "note"] if name == "eph" else ["id", "status"]
+        ),
+    )[0][0]
+    assert result.safety == Safety.SAFE
+    assert result.downstream_impacts == []
+
+
+def test_ephemeral_unused_drop_leaves_explicit_incremental_fail_child_safe():
+    manifest = {
+        "nodes": {
+            "model.p.eph": {"name": "eph", "config": {"materialized": "ephemeral"}},
+            "model.p.fct": {
+                "name": "fct",
+                "config": {"materialized": "incremental", "on_schema_change": "fail"},
+            },
+        }
+    }
+    pred = predict_ddl("eph", "ephemeral", None, ["id", "unused"], ["id"])
+    result = analyze_cascade_impacts(
+        predictions=[pred],
+        model_node_ids={"eph": "model.p.eph"},
+        model_cols={"eph": (["id", "unused"], ["id"])},
+        all_downstream={"model.p.eph": ["model.p.fct"]},
+        node_index=build_node_index(manifest),
+        base_node_index={},
+        compiled_sql_index={},
+        base_columns_of=lambda name: ["id", "unused"] if name == "eph" else ["id"],
+        current_columns_of=lambda _: ["id"],
+        columns_read_of=lambda name, parent: ["id"] if (name, parent) == ("fct", "eph") else None,
+    )[0][0]
+    assert result.safety == Safety.SAFE
+    assert result.downstream_impacts == []
+
+
+@pytest.mark.parametrize(
+    "curr_cols,reads",
+    [
+        (["id", "status", "note"], ["id", "status"]),  # child SELECT * gained note
+        (["*"], ["id", "status"]),  # unresolved star
+        (["id", "status"], ["id", "unused"]),  # child still reads dropped column (e.g. WHERE)
+    ],
+)
+def test_ephemeral_edit_still_flags_affected_incremental_fail_child(curr_cols, reads):
+    manifest = {
+        "nodes": {
+            "model.p.eph": {"name": "eph", "config": {"materialized": "ephemeral"}},
+            "model.p.fct": {
+                "name": "fct",
+                "config": {"materialized": "incremental", "on_schema_change": "fail"},
+            },
+        }
+    }
+    pred = predict_ddl("eph", "ephemeral", None, ["id", "unused"], ["id", "note"])
+    result = analyze_cascade_impacts(
+        predictions=[pred],
+        model_node_ids={"eph": "model.p.eph"},
+        model_cols={"eph": (["id", "unused"], ["id", "note"])},
+        all_downstream={"model.p.eph": ["model.p.fct"]},
+        node_index=build_node_index(manifest),
+        base_node_index={},
+        compiled_sql_index={},
+        base_columns_of=lambda _: ["id", "status"],
+        current_columns_of=lambda name: ["id", "note"] if name == "eph" else curr_cols,
+        columns_read_of=lambda name, parent: reads if (name, parent) == ("fct", "eph") else None,
+    )[0][0]
+    risks = {imp.risk for imp in result.downstream_impacts}
+    assert "build_failure" in risks
+
