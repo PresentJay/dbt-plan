@@ -466,3 +466,51 @@ def test_restore_completed_before_interrupt_reports_absolute_path(tmp_path, monk
         _do_snapshot(args)
     assert str(base) in str(exc.value)
     assert contents(base) == before
+
+
+def test_check_points_to_retained_backup_when_baseline_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    args = setup_project(tmp_path)
+    _do_snapshot(args)
+    base = tmp_path / ".dbt-plan/base"
+    backup_dir = tmp_path / ".dbt-plan/.snapshot-backup-interrupted"
+    backup_dir.mkdir()
+    retained_base = backup_dir / "base"
+    base.rename(retained_base)
+    before = contents(retained_base)
+    capsys.readouterr()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sys,
+            "argv",
+            ["dbt-plan", "check", "--project-dir", str(tmp_path), "--format", "json"],
+        )
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 3
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert str(retained_base) in captured.err
+    assert "docs/snapshot-recovery.md" in captured.err
+    assert not base.exists()
+    assert contents(retained_base) == before
+
+    # Removing the retained copy restores normal setup guidance.
+    shutil.rmtree(backup_dir)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sys,
+            "argv",
+            ["dbt-plan", "check", "--project-dir", str(tmp_path), "--format", "json"],
+        )
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 3
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Run 'dbt-plan snapshot' first." in captured.err
+
