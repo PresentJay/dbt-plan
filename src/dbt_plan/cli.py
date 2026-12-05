@@ -354,6 +354,10 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     dbt compiles every installed package into its own directory here, so a project
     depending on a package that ships models has several. The root project is
     identified from the manifest; only a genuinely undecidable case raises.
+
+    A package whose name matches a model directory (for example a package called
+    "models") also matches the flat-layout check below, so the manifest-named
+    root is preferred over the flat guess whenever it has its own directory.
     """
     compiled = target_dir / "compiled"
     raw = {}
@@ -386,15 +390,27 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
 
-    # Flat layout: the model directories sit directly under compiled/.
-    if any((compiled / name).is_dir() for name in model_dirs):
-        return CompiledLayout(compiled, model_dirs)
-
     candidates = [
         d
         for d in sorted(compiled.iterdir())
         if d.is_dir() and any((d / name).is_dir() for name in model_dirs)
     ]
+    if root_project:
+        # A package named after a model directory (for example a package
+        # called "models") puts its own compiled directory where a flat
+        # models/ directory would sit, so the flat check below would mistake
+        # the package for the project. The manifest names the project that
+        # owns this target directory; when that project has its own compiled
+        # directory, it wins over the flat guess. Without manifest evidence
+        # the flat layout still wins, as before.
+        for candidate in candidates:
+            if candidate.name == root_project:
+                return CompiledLayout(candidate, model_dirs)
+
+    # Flat layout: the model directories sit directly under compiled/.
+    if any((compiled / name).is_dir() for name in model_dirs):
+        return CompiledLayout(compiled, model_dirs)
+
     if not candidates:
         return None
     if len(candidates) > 1:
