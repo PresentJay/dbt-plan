@@ -121,6 +121,123 @@ class TestTheOrdinaryCaseIsUntouched:
         assert _find_compiled_dir(target) == (target / "compiled", ("models",))
 
 
+class TestPackageNamedAfterAModelDirectory:
+    """A package called "models" must not hijack the flat-layout check (#332).
+
+    dbt compiles the root project to target/compiled/review/models/ and the
+    package to target/compiled/models/models/. The directory named after the
+    package sits where a flat models/ directory would, so _find_compiled_dir
+    returned the flat layout: stats reported zero compiled root models and
+    snapshot copied both trees and then refused its own snapshot with
+    "misplaced SQL: review/models/orders.sql".
+    """
+
+    def _manifest_with_root_and_package(self, target):
+        (target / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "nodes": {
+                        "model.review.orders": {
+                            "name": "orders",
+                            "config": {
+                                "materialized": "incremental",
+                                "on_schema_change": "sync_all_columns",
+                                "enabled": True,
+                            },
+                            "columns": {},
+                            "original_file_path": "models/orders.sql",
+                        },
+                        "model.models.orders": {
+                            "name": "orders",
+                            "config": {
+                                "materialized": "table",
+                                "enabled": True,
+                            },
+                            "columns": {},
+                            "original_file_path": "models/orders.sql",
+                        },
+                    },
+                    "child_map": {},
+                    "metadata": {"project_name": "review"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_manifest_named_root_wins_over_package_named_models(self, tmp_path):
+        target = tmp_path / "target"
+        _sql(target / "compiled" / "review" / "models" / "orders.sql")
+        _sql(target / "compiled" / "models" / "models" / "orders.sql")
+        self._manifest_with_root_and_package(target)
+
+        assert _find_compiled_dir(target) == (target / "compiled" / "review", ("models",))
+
+    def test_flat_still_wins_when_manifest_names_no_subdir(self, tmp_path):
+        """Flat layout keeps priority when no manifest evidence points at a subdir."""
+        target = tmp_path / "target"
+        _sql(target / "compiled" / "models" / "flat_model.sql")
+        _sql(target / "compiled" / "some_package" / "models" / "p.sql")
+        _manifest(target, "review")
+
+        assert _find_compiled_dir(target) == (target / "compiled", ("models",))
+
+    def test_snapshot_check_and_stats_with_package_named_models(self, tmp_path, capsys):
+        import argparse
+
+        from dbt_plan.cli import _do_check, _do_snapshot, _do_stats
+
+        target = tmp_path / "target"
+        root_models = target / "compiled" / "review" / "models"
+        pkg_models = target / "compiled" / "models" / "models"
+        _sql(root_models / "orders.sql", "SELECT id, doomed FROM raw")
+        _sql(pkg_models / "orders.sql", "SELECT id FROM raw_pkg")
+        self._manifest_with_root_and_package(target)
+
+        _do_snapshot(argparse.Namespace(project_dir=str(tmp_path), target_dir="target"))
+
+        _do_stats(
+            argparse.Namespace(
+                project_dir=str(tmp_path),
+                target_dir="target",
+                manifest=None,
+                dialect=None,
+                format=None,
+            )
+        )
+        out = capsys.readouterr().out
+        assert "Model SQL present: 1/1 SQL model(s)" in out
+        assert "Missing model SQL" not in out
+
+        def _check():
+            return _do_check(
+                argparse.Namespace(
+                    project_dir=str(tmp_path),
+                    target_dir="target",
+                    base_dir=".dbt-plan/base",
+                    manifest=None,
+                    format="text",
+                    no_color=True,
+                    select=None,
+                    verbose=False,
+                    dialect="duckdb",
+                )
+            )
+
+        # A column dropped from the root model is still destructive.
+        _sql(root_models / "orders.sql", "SELECT id FROM raw")
+        code = _check()
+        out = capsys.readouterr().out
+        assert code == 1, out
+        assert "DROP COLUMN" in out and "doomed" in out
+
+        # A package-only edit is not a root change.
+        _sql(root_models / "orders.sql", "SELECT id, doomed FROM raw")
+        _sql(pkg_models / "orders.sql", "SELECT id, extra FROM raw_pkg")
+        code = _check()
+        out = capsys.readouterr().out
+        assert code == 0, out
+
+
 class TestEndToEnd:
     def test_snapshot_and_check_run_with_a_package_present(self, tmp_path, capsys):
         import argparse
