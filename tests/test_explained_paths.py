@@ -525,3 +525,33 @@ def test_deep_cycle_uses_no_recursive_path_enumeration():
     assert len(report.graph.nodes) == 1500
     assert len(report.graph.edges) == 1500
     assert report.graph.has_cycles
+
+
+def test_graph_dict_skips_finding_to_dict(tmp_path, monkeypatch):
+    from dbt_plan.findings import Finding
+
+    p, m = cascade(tmp_path, {"reader": "select id from root"}, [])
+    report = explain_predictions(p, m)
+    expected = report.to_dict()["graph"]
+
+    def fail_to_dict(self):
+        raise AssertionError("Finding.to_dict should not be called by graph_dict")
+
+    monkeypatch.setattr(Finding, "to_dict", fail_to_dict)
+    assert report.graph_dict() == expected
+
+
+def test_findings_from_predictions_preserves_canonical_order_without_to_dict(
+    tmp_path, monkeypatch
+):
+    from dbt_plan.findings import Finding, findings_from_predictions
+
+    p, m = cascade(tmp_path, {"reader": "select id from root"}, [])
+    expected = [f.message for f in findings_from_predictions(p, m)]
+
+    def fail_to_dict(self):
+        raise AssertionError("Finding.to_dict should not be called while sorting findings")
+
+    monkeypatch.setattr(Finding, "to_dict", fail_to_dict)
+    actual = [f.message for f in findings_from_predictions(p, m)]
+    assert actual == expected
