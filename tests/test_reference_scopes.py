@@ -71,3 +71,87 @@ def test_view_column_loss_with_a_cte_reader_is_destructive(tmp_path, capsys, pre
         for model in report["models"]
         for impact in model.get("downstream_impacts", [])
     )
+
+
+def test_correlated_subquery_outer_alias_disambiguation(tmp_path, capsys):
+    safe_sql = (
+        "SELECT o.order_id FROM orders o "
+        "WHERE EXISTS (SELECT 1 FROM customers c WHERE c.customer_id = o.order_id)"
+    )
+    broken_sql = (
+        "SELECT o.order_id FROM orders o "
+        "WHERE EXISTS (SELECT 1 FROM customers c WHERE c.customer_id = o.customer_id)"
+    )
+    shadowed_sql = (
+        "SELECT o.order_id FROM orders o "
+        "WHERE EXISTS (SELECT 1 FROM customers o WHERE o.customer_id = 1)"
+    )
+    cte_sql = (
+        "WITH c AS (SELECT * FROM customers) "
+        "SELECT o.order_id FROM orders o "
+        "WHERE EXISTS (SELECT 1 FROM c x WHERE x.customer_id = o.customer_id)"
+    )
+    schema = {
+        "orders": {"order_id": "INT", "customer_id": "INT"},
+        "customers": {"customer_id": "INT"},
+    }
+    assert columns_read_from(safe_sql, "orders", schema, dialect="duckdb") == ["order_id"]
+    assert columns_read_from(broken_sql, "orders", schema, dialect="duckdb") == [
+        "customer_id",
+        "order_id",
+    ]
+    assert columns_read_from(shadowed_sql, "orders", schema, dialect="duckdb") == ["order_id"]
+    assert columns_read_by_relation(cte_sql, schema, dialect="duckdb") is None
+
+    manifest = project(
+        tmp_path,
+        before="SELECT 1 AS order_id, 2 AS customer_id",
+        after="SELECT 1 AS order_id",
+        config={"materialized": "view"},
+    )
+    manifest["nodes"]["model.bookshop.orders"].pop("unrendered_config")
+    manifest["nodes"]["model.bookshop.customers"] = {
+        "name": "customers",
+        "resource_type": "model",
+        "original_file_path": "models/customers.sql",
+        "config": {"materialized": "table"},
+    }
+    for name, sql in (("safe_child", safe_sql), ("broken_child", broken_sql)):
+        manifest["nodes"][f"model.bookshop.{name}"] = {
+            "name": name,
+            "resource_type": "model",
+            "original_file_path": f"models/{name}.sql",
+            "config": {"materialized": "table"},
+            "depends_on": {"nodes": ["model.bookshop.orders", "model.bookshop.customers"]},
+        }
+        for directory in (
+            "target/compiled/bookshop/models",
+            ".dbt-plan/base/compiled/models",
+        ):
+            (tmp_path / directory / f"{name}.sql").write_text(sql, encoding="utf-8")
+    for directory in (
+        "target/compiled/bookshop/models",
+        ".dbt-plan/base/compiled/models",
+    ):
+        (tmp_path / directory / "customers.sql").write_text(
+            "SELECT 1 AS customer_id", encoding="utf-8"
+        )
+    manifest["child_map"] = {
+        "model.bookshop.orders": [
+            "model.bookshop.safe_child",
+            "model.bookshop.broken_child",
+        ]
+    }
+    save(tmp_path, manifest, True)
+    save(tmp_path, manifest)
+
+    code, report = check(tmp_path, capsys)
+    assert code == 1
+    impacts = {
+        (impact["model_name"], impact["risk"])
+        for model in report["models"]
+        for impact in model.get("downstream_impacts", [])
+    }
+    assert ("broken_child", "broken_ref") in impacts
+    assert all(model_name != "safe_child" for model_name, _ in impacts)
+
