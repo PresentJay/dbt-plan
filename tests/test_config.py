@@ -257,6 +257,28 @@ class TestEnvVars:
         config = Config.load(tmp_path)
         assert config.warning_exit_code == 2  # default
 
+    # ADD TEST 1 HERE
+    def test_env_warning_exit_code_invalid_warns(self, tmp_path, monkeypatch, capsys):
+        """Invalid env override warns and preserves the config file value."""
+        (tmp_path / ".dbt-plan.yml").write_text("warning_exit_code: 0\n")
+        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "warn")
+
+        config = Config.load(tmp_path)
+
+        assert config.warning_exit_code == 0
+        assert "DBT_PLAN_WARNING_EXIT_CODE" in capsys.readouterr().err
+
+    # ADD TEST 2 HERE
+    def test_env_warning_exit_code_out_of_range_warns(self, tmp_path, monkeypatch, capsys):
+        """Out-of-range env override warns and preserves the config value."""
+        (tmp_path / ".dbt-plan.yml").write_text("warning_exit_code: 0\n")
+        monkeypatch.setenv("DBT_PLAN_WARNING_EXIT_CODE", "256")
+
+        config = Config.load(tmp_path)
+
+        assert config.warning_exit_code == 0
+        assert "DBT_PLAN_WARNING_EXIT_CODE" in capsys.readouterr().err
+
     def test_env_compile_command(self, tmp_path, monkeypatch):
         """DBT_PLAN_COMPILE_COMMAND overrides compile command."""
         monkeypatch.setenv("DBT_PLAN_COMPILE_COMMAND", "uv run dbt compile")
