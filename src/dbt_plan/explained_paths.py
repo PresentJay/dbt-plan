@@ -86,10 +86,13 @@ class ExplainedAnalysis:
     findings: tuple[Finding, ...]
     graph: CausalGraph
 
+    def graph_dict(self) -> dict:
+        return json.loads(json.dumps(asdict(self.graph)))
+
     def to_dict(self) -> dict:
         return {
             "findings": [f.to_dict() for f in self.findings],
-            "graph": json.loads(json.dumps(asdict(self.graph))),
+            "graph": self.graph_dict(),
         }
 
 
