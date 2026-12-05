@@ -197,6 +197,48 @@ def _projection_cast(expr: exp.Expression, dialect: str) -> str | None:
     return None
 
 
+def _resolve_star_source(
+    select: exp.Select,
+    expr: exp.Expression,
+    dialect: str,
+) -> exp.Expression | None:
+    if isinstance(expr, exp.Column) and expr.table:
+        frm = select.args.get("from_") or select.args.get("from")
+        sources = ([frm.this] if frm else []) + [
+            join.this for join in select.args.get("joins") or []
+        ]
+        matches = []
+        for candidate in sources:
+            if not isinstance(candidate, exp.Table) or not isinstance(
+                candidate.this, exp.Identifier
+            ):
+                continue
+            alias = candidate.args.get("alias")
+            if expr.db or expr.catalog:
+                if alias:
+                    continue
+                requested = exp.Table(
+                    this=expr.args["table"].copy(),
+                    **{
+                        key: expr.args[key].copy()
+                        for key in ("db", "catalog")
+                        if expr.args.get(key) is not None
+                    },
+                )
+                matches_source = _relation_key(requested, dialect) == _relation_key(
+                    candidate, dialect
+                )
+            else:
+                identifier = alias.this if alias else candidate.this
+                matches_source = _identifier_key(
+                    expr.args["table"], dialect
+                ) == _identifier_key(identifier, dialect)
+            if matches_source:
+                matches.append(candidate)
+        return matches[0] if len(matches) == 1 else None
+    return _sole_source(select)
+
+
 def _resolve_star_columns(
     select: exp.Select,
     ctes: dict[str, exp.Expression],
@@ -233,46 +275,9 @@ def _resolve_star_columns(
 
         # Resolve the named source in this SELECT scope before consulting CTEs:
         # a qualified physical relation must not be shadowed by a CTE name.
-        if isinstance(expr, exp.Column) and expr.table:
-            frm = select.args.get("from_") or select.args.get("from")
-            sources = ([frm.this] if frm else []) + [
-                join.this for join in select.args.get("joins") or []
-            ]
-            matches = []
-            for candidate in sources:
-                if not isinstance(candidate, exp.Table) or not isinstance(
-                    candidate.this, exp.Identifier
-                ):
-                    continue
-                alias = candidate.args.get("alias")
-                if expr.db or expr.catalog:
-                    if alias:
-                        continue
-                    requested = exp.Table(
-                        this=expr.args["table"].copy(),
-                        **{
-                            key: expr.args[key].copy()
-                            for key in ("db", "catalog")
-                            if expr.args.get(key) is not None
-                        },
-                    )
-                    matches_source = _relation_key(requested, dialect) == _relation_key(
-                        candidate, dialect
-                    )
-                else:
-                    identifier = alias.this if alias else candidate.this
-                    matches_source = _identifier_key(
-                        expr.args["table"], dialect
-                    ) == _identifier_key(identifier, dialect)
-                if matches_source:
-                    matches.append(candidate)
-            if len(matches) != 1:
-                return None
-            table = matches[0]
-        else:
-            table = _sole_source(select)
-            if table is None:
-                return None
+        table = _resolve_star_source(select, expr, dialect)
+        if table is None:
+            return None
         if isinstance(table, exp.Subquery):
             body = table.this
             if (
@@ -349,6 +354,69 @@ def _resolve_star_columns(
         columns.extend(expanded)
 
     return columns or None
+
+
+def _walk_star_sources(
+    select: exp.Select,
+    ctes: dict[str, exp.Expression],
+    seen: frozenset[str],
+    dialect: str,
+) -> set[str] | None:
+    if len(seen) > _MAX_CTE_DEPTH:
+        return None
+    if select.args.get("kind") or any(
+        table.args.get("pivots") for table in select.find_all(exp.Table)
+    ):
+        return None
+    sources: set[str] = set()
+    for expr in select.expressions:
+        if not _is_star(expr):
+            continue
+        table = _resolve_star_source(select, expr, dialect)
+        if table is None or isinstance(table, exp.Subquery) or not isinstance(
+            table.this, exp.Identifier
+        ):
+            return None
+        if table.alias_column_names:
+            return None
+        source = _relation_key(table, dialect)
+        if source in seen:
+            return None
+        body = ctes.get(source) if not (table.db or table.catalog) else None
+        if body is not None:
+            if (
+                (isinstance(body.parent, exp.CTE) and body.parent.alias_column_names)
+                or not isinstance(body, exp.Select)
+                or body.args.get("with_")
+                or body.args.get("with")
+            ):
+                return None
+            inner = _walk_star_sources(body, ctes, seen | {source}, dialect)
+            if inner is None:
+                return None
+            sources.update(inner)
+        else:
+            sources.add(source)
+    return sources
+
+
+def extract_star_sources(
+    sql: str,
+    *,
+    dialect: str = "snowflake",
+) -> set[str] | None:
+    """Return relation keys feeding star projections, or None if ambiguous."""
+    try:
+        tree = sqlglot.parse_one(sql.lstrip("\ufeff"), dialect=dialect)
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, ValueError, RecursionError):
+        return None
+    select = _output_select(tree)
+    if select is None:
+        return None
+    ctes = _cte_bodies(select, dialect)
+    if ctes is None:
+        return None
+    return _walk_star_sources(select, ctes, frozenset(), dialect)
 
 
 def new_set_width_mismatch(

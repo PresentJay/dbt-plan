@@ -1300,6 +1300,52 @@ def _make_table_resolver(
     return _TableResolver(resolve, read_model)
 
 
+def _make_star_sources_resolver(
+    base_paths: dict[str, Path],
+    current_paths: dict[str, Path],
+    base_relation_index: dict[str, str],
+    current_relation_index: dict[str, str],
+    dialect: str,
+):
+    """Map a model name -> upstream model names supplying its star projections, or None."""
+    from dbt_plan.columns import extract_star_sources
+
+    cache: dict[str, set[str] | None] = {}
+
+    def sources_for(model: str) -> set[str] | None:
+        if model in cache:
+            return cache[model]
+        combined: set[str] = set()
+        saw_sql = False
+        for paths, rel_index in (
+            (base_paths, base_relation_index),
+            (current_paths, current_relation_index),
+        ):
+            path = paths.get(model)
+            if path is None:
+                continue
+            saw_sql = True
+            try:
+                sql = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                cache[model] = None
+                return None
+            raw = extract_star_sources(sql, dialect=dialect)
+            if raw is None:
+                cache[model] = None
+                return None
+            for rel_key in raw:
+                target = rel_index.get(rel_key)
+                if target is None:
+                    cache[model] = None
+                    return None
+                combined.add(target)
+        cache[model] = combined if saw_sql else None
+        return cache[model]
+
+    return sources_for
+
+
 def _parent_graph(child_map: dict[str, list[str]]) -> dict[str, list[str]]:
     parents: dict[str, list[str]] = {}
     for parent, children in child_map.items():
@@ -1715,9 +1761,10 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # `select * from {{ ref(x) }}` names a relation, not a model. These let the
     # column resolver follow that reference into the other model's compiled SQL.
+    current_relation_index = _build_relation_index(manifest, node_index, dialect=dialect)
     current_table_columns = _make_table_resolver(
         current_paths,
-        _build_relation_index(manifest, node_index, dialect=dialect),
+        current_relation_index,
         dialect,
     )
     base_relation_index = _build_relation_index(
@@ -2267,6 +2314,13 @@ def _do_check(args: argparse.Namespace) -> int:
             dialect,
             base_relation_index,
             model_columns=base_table_columns.by_model,
+        ),
+        star_sources_of=_make_star_sources_resolver(
+            base_paths,
+            current_paths,
+            base_relation_index,
+            current_relation_index,
+            dialect,
         ),
     )
 
