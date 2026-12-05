@@ -713,3 +713,206 @@ def test_missing_baseline_sql_is_not_a_new_safe_model(tmp_path, capsys, missing)
     report = json.loads(capsys.readouterr().out)
     assert code != 0
     assert "orders" in report["baseline_problem"]
+
+
+def _incremental_drop_manifest():
+    return {
+        "nodes": {
+            "model.my_project.orders": {
+                "name": "orders",
+                "config": {"materialized": "incremental"},
+                "unrendered_config": {"on_schema_change": "sync_all_columns"},
+                "columns": {"id": {"name": "id", "data_type": "INT"}},
+            }
+        },
+        "child_map": {},
+        "metadata": {"project_name": "my_project"},
+    }
+
+
+def _snapshot_tree_bytes(root: Path) -> dict[str, bytes]:
+    if not root.exists():
+        return {}
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_check_interrupted_snapshot_points_to_retained_backup_and_leaves_files_untouched(
+    tmp_path,
+):
+    import subprocess
+    import sys
+
+    manifest = _incremental_drop_manifest()
+    _setup_target(tmp_path, {"orders": "SELECT 1 AS id, 2 AS doomed"}, manifest)
+    assert (
+        subprocess.run(
+            [sys.executable, "-m", "dbt_plan.cli", "snapshot", "--project-dir", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        ).returncode
+        == 0
+    )
+
+    _setup_target(tmp_path, {"orders": "SELECT 1 AS id"}, manifest)
+    intact = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dbt_plan.cli",
+            "check",
+            "--project-dir",
+            str(tmp_path),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert intact.returncode == 1
+    assert json.loads(intact.stdout)["models"][0]["columns_removed"] == ["doomed"]
+
+    kill_script = (
+        "import os, sys; from pathlib import Path\n"
+        "orig = Path.rename\n"
+        "def kill_after_backup(self, dst):\n"
+        "    res = orig(self, dst)\n"
+        "    if dst.parent.name.startswith('.snapshot-backup-'):\n"
+        "        os._exit(1)\n"
+        "    return res\n"
+        "Path.rename = kill_after_backup\n"
+        "from dbt_plan.cli import main\n"
+        "sys.argv = ['dbt-plan', 'snapshot', '--project-dir', sys.argv[1]]\n"
+        "main()\n"
+    )
+    killed = subprocess.run(
+        [sys.executable, "-c", kill_script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert killed.returncode == 1
+
+    dbt_plan_dir = tmp_path / ".dbt-plan"
+    assert not (dbt_plan_dir / "base").exists()
+    backups = list(dbt_plan_dir.glob(".snapshot-backup-*/base"))
+    stages = list(dbt_plan_dir.glob(".snapshot-stage-*"))
+    assert len(backups) == 1
+    assert len(stages) == 1
+    before_bytes = _snapshot_tree_bytes(dbt_plan_dir)
+
+    broken = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dbt_plan.cli",
+            "check",
+            "--project-dir",
+            str(tmp_path),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert broken.returncode == 3
+    assert broken.stdout == ""
+    assert str(backups[0].absolute()) in broken.stderr
+    assert "docs/snapshot-recovery.md" in broken.stderr
+    assert "Run 'dbt-plan snapshot'" not in broken.stderr
+    assert _snapshot_tree_bytes(dbt_plan_dir) == before_bytes
+    assert list(dbt_plan_dir.glob(".snapshot-stage-*")) == stages
+
+    backups[0].rename(dbt_plan_dir / "base")
+    restored = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dbt_plan.cli",
+            "check",
+            "--project-dir",
+            str(tmp_path),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert restored.returncode == 1
+    assert json.loads(restored.stdout)["models"][0]["columns_removed"] == ["doomed"]
+
+
+def test_check_missing_baseline_keeps_setup_guidance_without_retained_backup(tmp_path, capsys):
+    manifest = _minimal_manifest({"orders": {}})
+    _setup_target(tmp_path, {"orders": "SELECT 1 AS id"}, manifest)
+
+    # No .dbt-plan dir at all
+    assert _do_check(_check_args(tmp_path)) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Run 'dbt-plan snapshot' first." in captured.err
+    assert "docs/snapshot-recovery.md" not in captured.err
+
+    # Incomplete staging directory and empty backup container are not backups
+    (tmp_path / ".dbt-plan/.snapshot-stage-incomplete/compiled").mkdir(parents=True)
+    (tmp_path / ".dbt-plan/.snapshot-backup-empty").mkdir(parents=True)
+    assert _do_check(_check_args(tmp_path)) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Run 'dbt-plan snapshot' first." in captured.err
+    assert "docs/snapshot-recovery.md" not in captured.err
+
+
+def test_check_missing_baseline_lists_multiple_backups_and_respects_custom_base_dir(
+    tmp_path, capsys, monkeypatch
+):
+    manifest = _minimal_manifest({"orders": {}})
+    _setup_target(tmp_path, {"orders": "SELECT 1 AS id"}, manifest)
+    backup_b = tmp_path / ".dbt-plan/.snapshot-backup-b/base"
+    backup_a = tmp_path / ".dbt-plan/.snapshot-backup-a/base"
+    backup_link = tmp_path / ".dbt-plan/.snapshot-backup-link/base"
+    backup_b.mkdir(parents=True)
+    backup_a.mkdir(parents=True)
+    backup_link.parent.mkdir(parents=True)
+
+    original_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == backup_link:
+            return True
+        return original_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+
+    # Default base missing: lists all backups in deterministic order, none modified
+    assert _do_check(_check_args(tmp_path)) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    idx_a = captured.err.index(str(backup_a.absolute()))
+    idx_b = captured.err.index(str(backup_b.absolute()))
+    idx_link = captured.err.index(str(backup_link.absolute()))
+    assert idx_a < idx_b < idx_link
+    assert "docs/snapshot-recovery.md" in captured.err
+    assert "Run 'dbt-plan snapshot'" not in captured.err
+    assert backup_a.is_dir() and backup_b.is_dir()
+
+    # Custom --base-dir does not consult default .dbt-plan retained backups
+    args = _check_args(tmp_path)
+    args.base_dir = "custom/base"
+    assert _do_check(args) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Run 'dbt-plan snapshot' first." in captured.err
+    assert "docs/snapshot-recovery.md" not in captured.err
