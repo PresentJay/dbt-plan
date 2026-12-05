@@ -50,6 +50,8 @@ class TestModelKey:
             ("model.p.fct_orders", "fct_orders"),
             ("model.p.fct_orders.v2", "fct_orders_v2"),
             ("model.p.fct_orders.v10", "fct_orders_v10"),
+            ("model.p.orders.v1.5", "orders_v1.5"),
+            ("model.p.orders.v1.5.2", "orders_v1.5.2"),
             # Not a version tail: a model whose name really does end in a dot-segment
             # cannot happen, but a two-segment id must not be mangled.
             ("model.fct_orders", "fct_orders"),
