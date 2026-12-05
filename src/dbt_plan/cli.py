@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from collections.abc import Callable, Iterable, Sequence
@@ -1381,6 +1382,40 @@ def _expand_selection(
     return selected, unsupported
 
 
+def _is_default_base_dir(project_dir: Path, base_dir: Path) -> bool:
+    default_parent = project_dir / ".dbt-plan"
+    try:
+        return base_dir.name == "base" and base_dir.parent.resolve() == default_parent.resolve()
+    except OSError:
+        return os.path.normpath(base_dir.absolute()) == os.path.normpath(
+            (default_parent / "base").absolute()
+        )
+
+
+def _retained_snapshot_backups(base_dir: Path) -> list[Path]:
+    """Return sorted absolute paths to retained `.snapshot-backup-*/base` baselines, if any."""
+    parent = base_dir.parent
+    try:
+        if not parent.is_dir():
+            return []
+        entries = sorted(parent.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    backups: list[Path] = []
+    for entry in entries:
+        if not entry.name.startswith(".snapshot-backup-"):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            candidate = entry / "base"
+            if candidate.exists() or candidate.is_symlink():
+                backups.append(candidate.absolute())
+        except OSError:
+            continue
+    return backups
+
+
 def _do_check(args: argparse.Namespace) -> int:
     """Analyze compiled SQL changes and warn about DDL risks.
 
@@ -1450,6 +1485,25 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # Validate paths
     if not base_dir.exists():
+        backups = (
+            _retained_snapshot_backups(base_dir)
+            if _is_default_base_dir(project_dir, base_dir)
+            else []
+        )
+        if backups:
+            label = (
+                "a retained snapshot backup" if len(backups) == 1 else "retained snapshot backups"
+            )
+            locations = "\n".join(f"  {backup}" for backup in backups)
+            print(
+                f"Error: Base directory not found: {base_dir}.\n"
+                f"Found {label} (possibly from an interrupted snapshot):\n"
+                f"{locations}\n"
+                "See docs/snapshot-recovery.md for manual inspection and recovery steps "
+                "before running another snapshot or check.",
+                file=sys.stderr,
+            )
+            return ERROR_EXIT_CODE
         print(
             f"Error: Base directory not found: {base_dir}. Run 'dbt-plan snapshot' first.",
             file=sys.stderr,
