@@ -543,7 +543,7 @@ def columns_read_by_relation(
     """
     from sqlglot.errors import OptimizeError, SqlglotError
     from sqlglot.optimizer.qualify import qualify
-    from sqlglot.optimizer.scope import traverse_scope
+    from sqlglot.optimizer.scope import ScopeType, traverse_scope
 
     sql = sql.lstrip("\ufeff")
     try:
@@ -565,6 +565,16 @@ def columns_read_by_relation(
                 if isinstance(column.this, exp.Star):
                     continue
                 source = scope.sources.get(column.table)
+                if source is None and column.table:
+                    current = scope
+                    while (
+                        current.scope_type == ScopeType.SUBQUERY
+                        and current.parent is not None
+                    ):
+                        current = current.parent
+                        if column.table in current.sources:
+                            source = current.sources.get(column.table)
+                            break
                 if not isinstance(source, exp.Table):
                     return None  # A CTE/derived read is not proof of no physical read.
                 read.setdefault(source.name.lower(), set()).add(column.name.lower())
