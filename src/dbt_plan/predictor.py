@@ -748,6 +748,7 @@ def analyze_cascade_impacts(
     current_columns_of: Callable[[str], list[str] | None] | None = None,
     columns_read_of: Callable[[str, str], list[str] | None] | None = None,
     set_width_mismatch_of: Callable[[str], tuple[int, int] | None] | None = None,
+    star_sources_of: Callable[[str], set[str] | None] | None = None,
 ) -> tuple[list[DDLPrediction], dict[str, list[str]]]:
     """Analyze cascade impacts of column changes on downstream nodes.
 
@@ -772,6 +773,8 @@ def analyze_cascade_impacts(
             refusing, the broken-ref check falls back to searching the text.
         set_width_mismatch_of: newly incompatible positional set-operation widths
             in a downstream model whose compiled SQL is unchanged.
+        star_sources_of: model_name → set of upstream model names that supply
+            any star projection in that model, or None when ambiguous/unreadable.
 
     Returns:
         (updated_predictions, downstream_map)
@@ -842,6 +845,21 @@ def analyze_cascade_impacts(
 
         downstream_to_check = [] if ignore_incremental else downstream_nids
         impacts: list[DownstreamImpact] = []
+        star_reachable: set[str] | None = None
+        if cascade_removed and star_sources_of is not None:
+            star_reachable = {pred.model_name}
+            changed = True
+            while changed:
+                changed = False
+                for ds_nid in downstream_to_check:
+                    ds_node = nodes_by_id.get(ds_nid)
+                    if ds_node is None or ds_node.name in star_reachable:
+                        continue
+                    srcs = star_sources_of(ds_node.name)
+                    if srcs is None or (srcs & star_reachable):
+                        star_reachable.add(ds_node.name)
+                        changed = True
+
         # Pass 1: what each downstream model becomes. Build failures on
         # on_schema_change=fail, and models that lose a column they never named
         # because they select * from one that did. This fills lost_by_model, and
@@ -876,6 +894,8 @@ def analyze_cascade_impacts(
                 )
 
             if cascade_removed and base_columns_of and current_columns_of:
+                if star_reachable is not None and ds_node.name not in star_reachable:
+                    continue
                 inherited, ds_lost = _inherited_impact(
                     ds_node, base_columns_of, current_columns_of, changed_models=model_node_ids
                 )
