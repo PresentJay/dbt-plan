@@ -505,6 +505,27 @@ def extract_cast_types(
     return {name: cast for name, cast in resolved if cast}
 
 
+def _nearest_source(scope, alias):
+    """The source an explicitly qualified reference resolves to, nearest scope first.
+
+    A correlated subquery names its outer tables by alias (`o.order_id` inside an
+    EXISTS), so the alias may live in an enclosing scope rather than this one.
+    The nearest scope that defines the alias wins -- an inner alias shadows an
+    outer one of the same name, so walking outward is what keeps a reused alias
+    from hiding a physical read. Returns None for an unqualified column, or an
+    alias no enclosing scope defines: both stay a refusal, never a guess.
+    """
+    if not alias:
+        return None
+    current = scope
+    while current is not None:
+        source = current.sources.get(alias)
+        if source is not None:
+            return source
+        current = current.parent
+    return None
+
+
 def columns_read_by_relation(
     sql: str,
     schema: dict[str, dict[str, str]],
@@ -564,7 +585,7 @@ def columns_read_by_relation(
             for column in scope.columns:
                 if isinstance(column.this, exp.Star):
                     continue
-                source = scope.sources.get(column.table)
+                source = _nearest_source(scope, column.table)
                 if not isinstance(source, exp.Table):
                     return None  # A CTE/derived read is not proof of no physical read.
                 read.setdefault(source.name.lower(), set()).add(column.name.lower())
