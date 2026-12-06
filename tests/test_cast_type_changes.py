@@ -101,7 +101,8 @@ class TestVerdict:
                             "enabled": True,
                         },
                         "columns": {},
-                    }
+                    },
+                    "model.p.stg_orders": {"name": "stg_orders", "relation_name": "stg_orders"},
                 },
                 "child_map": {},
                 "metadata": {"project_name": "p"},
@@ -110,6 +111,7 @@ class TestVerdict:
             def write(sql):
                 d = Path(tmp_path) / "target" / "compiled" / "p" / "models"
                 d.mkdir(parents=True, exist_ok=True)
+                (d / "stg_orders.sql").write_text("SELECT 1 AS id")
                 (d / "m.sql").write_text(sql)
                 (Path(tmp_path) / "target" / "manifest.json").write_text(json.dumps(manifest))
 
@@ -144,6 +146,16 @@ class TestVerdict:
         assert pred["safety"] == "warning"
         assert any("TYPE CHANGED" in op["operation"] for op in pred["operations"])
         assert code == 2
+
+    def test_changed_cast_beside_a_resolved_model_star(self, check):
+        code, payload = check(
+            "SELECT *, CAST(1 AS VARCHAR) AS amount FROM stg_orders",
+            "SELECT *, CAST(1 AS INTEGER) AS amount FROM stg_orders",
+        )
+        assert code == 2
+        assert payload["models"][0]["operations"] == [
+            {"operation": "TYPE CHANGED: TEXT -> INT", "column": "amount"}
+        ]
 
     def test_the_message_names_both_types(self, check):
         _, payload = check(
@@ -185,3 +197,19 @@ class TestVerdict:
         ops = [o["operation"] for o in payload["models"][0]["operations"]]
         assert code == 2
         assert any("TYPE CHANGED: unknown -> INT" in o for o in ops)
+
+    def test_changed_cast_emits_canonical_type_changed_rule_code(self, check):
+        """A supported cast type warning gets a stable rule_code without unknown_rule."""
+        code, payload = check(
+            "SELECT CAST(1 AS INT) AS id",
+            "SELECT CAST(1 AS BIGINT) AS id",
+        )
+        assert code == 2
+        assert payload["models"][0]["operations"] == [
+            {"operation": "TYPE CHANGED: INT -> BIGINT", "column": "id"}
+        ]
+        finding = next(f for f in payload["findings"] if f["rule_code"] == "ddl.type_changed")
+        assert finding["severity"] == "warning"
+        assert finding["raw_risk"] == "warning"
+        assert "unknown_rule" not in finding["uncertainty"]
+        assert finding["evidence"]["state"] == "exact"

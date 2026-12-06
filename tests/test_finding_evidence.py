@@ -143,6 +143,8 @@ def test_unknown_operation_and_risk_never_default_to_safe():
     facts = findings_from_predictions([pred], manifest(("model.p.orders", node())))
     assert all(f.severity == "warning" and not f.waiver_allowed for f in facts)
     assert {f.raw_risk for f in facts} == {"safe", "future_risk"}
+    unknown_ddl = next(f for f in facts if f.rule_code == "ddl.unknown_operation")
+    assert "unknown_rule" in unknown_ddl.uncertainty
 
 
 def test_equivalent_iteration_order_has_identical_serialization():

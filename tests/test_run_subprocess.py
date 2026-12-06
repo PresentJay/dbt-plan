@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import argparse
 import shlex
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from dbt_plan.cli import _do_run
 
@@ -37,6 +40,26 @@ def _mock_config(compile_command: str = "dbt compile"):
     cfg = MagicMock()
     cfg.compile_command = compile_command
     return cfg
+
+
+@pytest.mark.parametrize("selector", ["tag:nightly", "orders,tag:nightly"])
+def test_run_rejects_malformed_select_before_preparing_baseline(tmp_path, capsys, selector):
+    baseline = tmp_path / ".dbt-plan" / "base"
+    baseline.mkdir(parents=True)
+    saved = {"provenance.json": b'{"baseline":"original"}\n', "orders.sql": b"select id, tax"}
+    for name, content in saved.items():
+        (baseline / name).write_bytes(content)
+
+    args = _make_run_args(str(tmp_path), format="json", select=selector)
+    with patch("subprocess.run") as subprocess_run, patch("dbt_plan.cli._do_snapshot") as snapshot:
+        assert _do_run(args) == 3
+        subprocess_run.assert_not_called()
+        snapshot.assert_not_called()
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Error: --select does not support tag:nightly." in output.err
+    assert {path.name: path.read_bytes() for path in baseline.iterdir()} == saved
 
 
 # ===========================================================================
@@ -164,10 +187,12 @@ class TestVersionCheckLogic:
 
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
-    def test_version_check_nonzero_treated_as_not_found(self, mock_config_load, mock_run):
+    def test_version_check_nonzero_treated_as_not_found(
+        self, mock_config_load, mock_run, tmp_path
+    ):
         """A valid command returning exit code 1 for --version is rejected."""
         mock_config_load.return_value = _mock_config("mycli compile")
-        args = _make_run_args("/tmp/fake", compile_command="mycli compile")
+        args = _make_run_args(str(tmp_path), compile_command="mycli compile")
 
         # --version call returns non-zero
         version_result = MagicMock()
@@ -178,7 +203,9 @@ class TestVersionCheckLogic:
         assert exit_code == 3
 
         # Verify it tried the --version check
-        mock_run.assert_called_once_with(["mycli", "--version"], capture_output=True)
+        mock_run.assert_called_once_with(
+            ["mycli", "--version"], capture_output=True, cwd=args.project_dir
+        )
 
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
@@ -256,8 +283,9 @@ class TestGitStashSafety:
 
             if cmd == ["dbt", "--version"]:
                 result.returncode = 0
-            elif cmd == ["git", "status", "--porcelain"]:
-                result.stdout = "M models/test.sql\n"  # has changes
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
+                if not any(c[:3] == ["git", "stash", "push"] for c in call_sequence):
+                    result.stdout = " M models/test.sql\n"
                 result.returncode = 0
             elif (
                 isinstance(cmd, list)
@@ -312,7 +340,7 @@ class TestGitStashSafety:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = ""  # no changes
             elif cmd == ["dbt", "compile"]:
                 # Compile fails so we can exit early without needing full project
@@ -352,7 +380,7 @@ class TestGitStashSafety:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = "M models/test.sql\n"
             elif isinstance(cmd, list) and "push" in cmd and "stash" in cmd:
                 # stash push fails
@@ -372,21 +400,30 @@ class TestGitStashSafety:
 
 
 # ===========================================================================
-# 4. Compile failure handling — stderr propagation
+# 4. Compile failure handling — diagnostic propagation
 # ===========================================================================
 
 
 class TestCompileFailureHandling:
-    """Verify that compile failures report stderr and handle stash correctly."""
+    """Verify compile diagnostics stay on stderr, leaving JSON stdout empty."""
 
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [
+            ("Missing model", ""),
+            ("", "Compile error"),
+            ("Missing model", "Compile error"),
+            ("", ""),
+        ],
+    )
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
-    def test_baseline_compile_stderr_propagated(
-        self, mock_config_load, mock_run, tmp_path, capsys
+    def test_baseline_compile_diagnostics_propagated(
+        self, mock_config_load, mock_run, tmp_path, capsys, stdout, stderr
     ):
-        """When baseline compile fails, stderr should appear in error message."""
+        """Report both child streams when baseline compilation fails."""
         mock_config_load.return_value = _mock_config("dbt compile")
-        args = _make_run_args(str(tmp_path), compile_command="dbt compile")
+        args = _make_run_args(str(tmp_path), compile_command="dbt compile", format="json")
 
         def side_effect(cmd, **kw):
             result = MagicMock()
@@ -396,11 +433,12 @@ class TestCompileFailureHandling:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = ""  # no changes, skip stash
             elif cmd == ["dbt", "compile"]:
                 result.returncode = 1
-                result.stderr = "Database connection timeout after 30s"
+                result.stdout = stdout
+                result.stderr = stderr
             return result
 
         mock_run.side_effect = side_effect
@@ -409,18 +447,38 @@ class TestCompileFailureHandling:
         assert exit_code == 3
 
         captured = capsys.readouterr()
-        assert "Database connection timeout after 30s" in captured.err
+        assert "compile failed for baseline:" in captured.err
+        assert stdout in captured.err
+        assert stderr in captured.err
+        assert captured.out == ""
 
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [
+            ("Missing model", ""),
+            ("", "Compile error"),
+            ("Missing model", "Compile error"),
+            ("", ""),
+        ],
+    )
     @patch("dbt_plan.cli._do_snapshot")
     @patch("dbt_plan.cli._do_check")
     @patch("subprocess.run")
     @patch("dbt_plan.config.Config.load")
-    def test_current_compile_stderr_propagated(
-        self, mock_config_load, mock_run, mock_check, mock_snapshot, tmp_path, capsys
+    def test_current_compile_diagnostics_propagated(
+        self,
+        mock_config_load,
+        mock_run,
+        mock_check,
+        mock_snapshot,
+        tmp_path,
+        capsys,
+        stdout,
+        stderr,
     ):
-        """When current (post-stash-pop) compile fails, stderr should appear."""
+        """Report both child streams when current compilation fails."""
         mock_config_load.return_value = _mock_config("dbt compile")
-        args = _make_run_args(str(tmp_path), compile_command="dbt compile")
+        args = _make_run_args(str(tmp_path), compile_command="dbt compile", format="json")
 
         compile_call = 0
 
@@ -433,7 +491,7 @@ class TestCompileFailureHandling:
 
             if cmd == ["dbt", "--version"]:
                 pass
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = ""  # no changes, skip stash
             elif cmd == ["dbt", "compile"]:
                 compile_call += 1
@@ -443,7 +501,8 @@ class TestCompileFailureHandling:
                 else:
                     # current compile fails
                     result.returncode = 1
-                    result.stderr = "Syntax error in model_x.sql line 42"
+                    result.stdout = stdout
+                    result.stderr = stderr
             return result
 
         mock_run.side_effect = side_effect
@@ -452,7 +511,11 @@ class TestCompileFailureHandling:
         assert exit_code == 3
 
         captured = capsys.readouterr()
-        assert "Syntax error in model_x.sql line 42" in captured.err
+        assert "compile failed for current:" in captured.err
+        assert stdout in captured.err
+        assert stderr in captured.err
+        assert captured.out == ""
+        mock_check.assert_not_called()
 
 
 # ===========================================================================
@@ -518,6 +581,7 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "unknown arg: |"
 
         # `run` reads the short HEAD between status and compile, to say which
@@ -525,12 +589,15 @@ class TestShellInjectionSafety:
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
         # Verify the compile call passed pipe as literal arg (list form, no shell)
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         assert compile_call[0][0] == ["dbt", "compile", "|", "tee", "log.txt"]
 
     @patch("subprocess.run")
@@ -547,16 +614,20 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "unknown arg: >"
 
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         assert compile_call[0][0] == ["dbt", "compile", ">", "/dev/null"]
 
     @patch("subprocess.run")
@@ -573,16 +644,20 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "unknown arg"
 
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         # The dangerous command is NOT executed — it's just a literal arg to dbt
         assert compile_call[0][0] == ["dbt", "compile", ";", "rm", "-rf", "/"]
 
@@ -606,16 +681,20 @@ class TestShellInjectionSafety:
         git_status.stdout = ""
         compile_result = MagicMock()
         compile_result.returncode = 1
+        compile_result.stdout = ""
         compile_result.stderr = "error"
 
         head = MagicMock()
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
-        mock_run.side_effect = [version_result, git_status, head, compile_result]
+        git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
 
         _do_run(args)
 
-        compile_call = mock_run.call_args_list[3]
+        compile_call = next(
+            call for call in mock_run.call_args_list if call.args[0][:2] == ["dbt", "compile"]
+        )
         # shlex splits $(cat /etc/passwd) into two tokens, but neither is executed
         assert compile_call[0][0] == ["dbt", "compile", "$(cat", "/etc/passwd)"]
 
@@ -666,7 +745,7 @@ class TestGitNotFound:
             result.stderr = ""
             if cmd == ["dbt", "--version"]:
                 result.returncode = 0
-            elif cmd == ["git", "status", "--porcelain"]:
+            elif cmd[:3] == ["git", "status", "--porcelain"]:
                 result.returncode = 128  # not a git repo
             else:
                 result.returncode = 0
@@ -703,6 +782,29 @@ class TestFullRunStructure:
             assert match is not None, f"{command} not called after the ones before it"
             remaining = remaining[match + 1 :]
 
+    @pytest.mark.parametrize("executable", ["./dbt", "tools/dbt"])
+    def test_project_relative_compiler_is_used_for_preflight_and_compile(
+        self, tmp_path, executable
+    ):
+        project = tmp_path / "dbt project"
+        args = _make_run_args(str(project), compile_command=f"{executable} compile")
+        absolute = str(project / Path(executable))
+        result = MagicMock(returncode=0, stdout="", stderr="")
+        with (
+            patch("subprocess.run", return_value=result) as run,
+            patch("dbt_plan.cli._do_snapshot"),
+            patch("dbt_plan.cli._do_check", return_value=0),
+        ):
+            assert _do_run(args) == 0
+
+        compiler_calls = [call for call in run.call_args_list if call.args[0][0] != "git"]
+        assert [call.args[0] for call in compiler_calls] == [
+            [absolute, "--version"],
+            [absolute, "compile"],
+            [absolute, "compile"],
+        ]
+        assert all(call.kwargs["cwd"] == str(project) for call in compiler_calls)
+
     @patch("dbt_plan.cli._do_check")
     @patch("dbt_plan.cli._do_snapshot")
     @patch("subprocess.run")
@@ -724,8 +826,10 @@ class TestFullRunStructure:
             result.stderr = ""
             result.returncode = 0
 
-            if cmd == ["git", "status", "--porcelain"]:
-                result.stdout = "M models/test.sql\n"
+            if cmd[:3] == ["git", "status", "--porcelain"] and not any(
+                c[:3] == ["git", "stash", "push"] for c in call_sequence
+            ):
+                result.stdout = " M models/test.sql\n"
             if cmd == ["git", "rev-parse", "stash@{0}"]:
                 pushed = any(c[:3] == ["git", "stash", "push"] for c in call_sequence)
                 result.stdout = "a" * 40 if pushed else ""
@@ -742,7 +846,7 @@ class TestFullRunStructure:
         self._order(
             call_sequence,
             ["dbt", "--version"],
-            ["git", "status", "--porcelain"],
+            next(c for c in call_sequence if c[:3] == ["git", "status", "--porcelain"]),
             push,
             # The exact stash entry is recorded so the restore cannot pop another.
             ["git", "rev-parse", "stash@{0}"],
@@ -789,7 +893,7 @@ class TestFullRunStructure:
         self._order(
             call_sequence,
             ["dbt", "--version"],
-            ["git", "status", "--porcelain"],
+            next(c for c in call_sequence if c[:3] == ["git", "status", "--porcelain"]),
             ["dbt", "compile"],  # baseline
             ["dbt", "compile"],  # current
         )
@@ -825,7 +929,7 @@ class TestStashPushFailureHalts:
             result.stderr = ""
             result.returncode = 0
 
-            if cmd == ["git", "status", "--porcelain"]:
+            if cmd[:3] == ["git", "status", "--porcelain"]:
                 result.stdout = "M dirty.sql\n"
             elif isinstance(cmd, list) and "push" in cmd and "stash" in cmd:
                 result.returncode = 1  # stash push FAILS

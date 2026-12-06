@@ -49,12 +49,13 @@ def staged_snapshot(project: Path, base: Path) -> Iterator[Path]:
     if base.is_symlink() and not base.is_file():
         raise ValueError("snapshot base directory must not be a directory or dangling symlink")
 
-    base.parent.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix=".snapshot-stage-", dir=base.parent)).absolute()
+    stage: Path | None = None
     backup: Path | None = None
     previous: Path | None = None
     publishing = False
     try:
+        base.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=".snapshot-stage-", dir=base.parent)).absolute()
         yield stage
         write_snapshot_inventory(stage)
         # A successfully written inventory can still be unreadable (for example,
@@ -71,7 +72,7 @@ def staged_snapshot(project: Path, base: Path) -> Iterator[Path]:
         try:
             # Inspect disk state, not just flags set after rename: an interrupt
             # can arrive after the OS completes the rename but before it returns.
-            if publishing and not _present(stage) and _present(base):
+            if publishing and stage is not None and not _present(stage) and _present(base):
                 base.rename(stage)
             if previous is not None and _present(previous):
                 previous.rename(base)
@@ -96,7 +97,7 @@ def staged_snapshot(project: Path, base: Path) -> Iterator[Path]:
                     f"Snapshot published, but backup cleanup failed at {backup}: {exc}"
                 ) from exc
     finally:
-        if _present(stage):
+        if stage is not None and _present(stage):
             _cleanup(stage)
         # Never delete the sole recoverable baseline when rollback failed.
         if backup is not None and backup.exists() and previous is not None:

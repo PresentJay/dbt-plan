@@ -9,7 +9,7 @@ import pytest
 from tests.test_audit24_cli import check, project, save
 
 
-def snapshot_project(tmp_path, *, normalized=True, identical=False, wrapper=False):
+def snapshot_project(tmp_path, *, normalized=True, identical=False, wrapper=False, newline="\n"):
     manifest = project(tmp_path, after="select 1 as id, 2 as tax")
     bodies = {
         "books_history": "\nselect 'a  b' as title -- keep this newline\n, 1 as id\n",
@@ -17,14 +17,19 @@ def snapshot_project(tmp_path, *, normalized=True, identical=False, wrapper=Fals
     }
     if identical:
         bodies["customers_history"] = bodies["books_history"]
-    content = "{# History of bookstore records. #}\n" + "\n".join(
-        f"{{% snapshot {name} %}}{body}{{% endsnapshot %}}" for name, body in bodies.items()
+    bodies = {name: body.replace("\n", newline) for name, body in bodies.items()}
+    content = (
+        "{# History of bookstore records. #}"
+        + newline
+        + newline.join(
+            f"{{% snapshot {name} %}}{body}{{% endsnapshot %}}" for name, body in bodies.items()
+        )
     )
     if wrapper:
         content = "{% if true %}\n" + content + "\n{% endif %}"
     source = tmp_path / "snapshots/history.sql"
     source.parent.mkdir()
-    source.write_text(content)
+    source.write_bytes(content.encode("utf-8"))
     hashed = " ".join(content.split()) if normalized else content.strip()
     for name, body in bodies.items():
         manifest["nodes"][f"snapshot.bookshop.{name}"] = {
@@ -44,8 +49,11 @@ def snapshot_project(tmp_path, *, normalized=True, identical=False, wrapper=Fals
 
 
 @pytest.mark.parametrize("normalized", [False, True])
-def test_unchanged_snapshot_with_original_or_normalized_checksum(tmp_path, capsys, normalized):
-    snapshot_project(tmp_path, normalized=normalized)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_unchanged_snapshot_with_original_or_normalized_checksum(
+    tmp_path, capsys, normalized, newline
+):
+    snapshot_project(tmp_path, normalized=normalized, newline=newline)
     code, report = check(tmp_path, capsys)
     assert code == 0
     assert report["summary"]["total"] == 0
@@ -95,7 +103,7 @@ def test_normalized_snapshot_hash_cannot_hide_source_damage(tmp_path, capsys, da
         assert " ".join(content.split()) == " ".join(original.split())
     if damage == "identical-bodies":
         assert bodies["books_history"] in content  # Containment alone would falsely pass.
-    source.write_text(content)
+    source.write_bytes(content.encode("utf-8"))
     os.utime(source, (1, 1))
     code, report = check(tmp_path, capsys)
     assert code == 2
@@ -197,14 +205,15 @@ def comment_project(tmp_path, *, kind="comment", aliased=False):
         node["config"]["post-hook"] = [f"select * from {parent}"]
     elif kind == "custom":
         node["config"]["materialized"] = "custom"
-    elif kind == "parent-uncompiled":
+    old = copy.deepcopy(manifest)
+    old["nodes"]["model.bookshop.orders"]["compiled_code"] = "select 1 as id, 2 as tax"
+
+    if kind == "parent-uncompiled":
         manifest["nodes"]["model.bookshop.orders"]["compiled"] = False
     elif kind == "uncompiled":
         node["compiled"] = False
     elif kind == "mismatch":
         node["compiled_code"] = "select 99 as id"
-    old = copy.deepcopy(manifest)
-    old["nodes"]["model.bookshop.orders"]["compiled_code"] = "select 1 as id, 2 as tax"
     save(tmp_path, old, True)
     save(tmp_path, manifest)
     return manifest

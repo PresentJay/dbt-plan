@@ -34,8 +34,8 @@ Other custom warning codes remain supported, **except 3**, which is now reserved
 The resolved configuration is checked after environment overrides. An unreadable
 configuration fails instead of silently applying defaults.
 
-For `check` and `run`, choose `--fail-on destructive|warning|never` to set an
-explicit exit policy. Resolution is **CLI flag > `DBT_PLAN_FAIL_ON` > `fail_on`
+Starting with 0.18.0, `check` and `run` accept `--fail-on destructive|warning|never`
+to set an explicit exit policy. Resolution is **CLI flag > `DBT_PLAN_FAIL_ON` > `fail_on`
 in `.dbt-plan.yml` > legacy behavior**. With none supplied, `warning_exit_code`
 keeps its existing behavior, including its default of 2 and opt-out value 0.
 
@@ -69,8 +69,10 @@ DBT_PLAN_FAIL_ON=never dbt-plan check --format json
 
 The Action's `fail-on: destructive|warning|never` and generated workflow's
 `FAIL_ON` own the CI gate. Their analysis and rendering calls override the new
-file/environment `fail_on` setting while retaining legacy `warning_exit_code`
-and resource acknowledgements. In particular, `warning_exit_code: 0` still opts
+file/environment `fail_on` setting while retaining resource acknowledgements.
+With `warning_exit_code: 1`, the wrappers use 2 for warnings so that code 1
+continues to identify an active destructive finding. Direct CLI calls retain
+the configured code. `warning_exit_code: 0` still opts
 out of warnings even when the Action input is `warning`. This differs deliberately
 from the explicit CLI `--fail-on warning`, which forces warnings to fail.
 The wrappers set the override before reading configuration; an invalid lower
@@ -122,9 +124,9 @@ and review your project-specific settings to adopt this policy. See the
 Update the dbt-plan section in consumer `AGENTS.md` after upgrading, or remove that
 section and rerun `dbt-plan agent-setup` to regenerate it.
 
-We chose a process code instead of only a JSON error envelope because shell
-consumers need the distinction too. The JSON report schema is unchanged; errors
-remain diagnostics on stderr. The 0.16.0 minor boundary follows the project's
+Shell consumers can distinguish outcomes by their exit code. Execution errors
+go to stderr. Completed reports in 0.16.0 can include extra `analysis` metadata.
+The 0.16.0 minor boundary follows the project's
 pre-1.0 status ([Semantic Versioning](https://semver.org/spec/v2.0.0.html#spec-item-4)),
 while this guide makes the compatibility change explicit.
 

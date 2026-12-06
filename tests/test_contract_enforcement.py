@@ -22,6 +22,7 @@ import pytest
 
 from dbt_plan.manifest import ModelNode, build_node_index
 from dbt_plan.predictor import DDLOperation, Safety, apply_contract, predict_ddl
+from tests.test_audit24_cli import check, project, save
 
 
 def _node(columns=("order_id", "customer_id"), *, enforced=True, materialization="table"):
@@ -83,6 +84,34 @@ class TestBuildNodeIndexReadsTheContract:
 
 
 class TestApplyContract:
+    def test_duplicate_aliases_in_a_contracted_table_require_review(self, tmp_path, capsys):
+        manifest = project(
+            tmp_path,
+            "select 1 as order_id",
+            "select 1 as order_id, 2 as order_id",
+            config={"materialized": "table", "contract": {"enforced": True}},
+        )
+        manifest["nodes"]["model.bookshop.orders"]["columns"] = {
+            "order_id": {"name": "order_id", "data_type": "integer"}
+        }
+        save(tmp_path, manifest, base=True)
+        save(tmp_path, manifest)
+
+        code, report = check(tmp_path, capsys)
+        assert code == 2
+        operations = [op["operation"] for op in report["models"][0]["operations"]]
+        assert any("REVIEW REQUIRED" in op and "duplicate column names" in op for op in operations)
+        assert "CREATE OR REPLACE TABLE" in operations
+
+    def test_duplicate_aliases_keep_other_violations_and_a_destructive_verdict(self):
+        prediction = replace(_prediction(), safety=Safety.DESTRUCTIVE)
+        updated = apply_contract(prediction, _node(), ["order_id", "ORDER_ID", "note"])
+        assert updated.safety == Safety.DESTRUCTIVE
+        operations = _operations(updated)
+        assert any("duplicate column names" in op for op in operations)
+        assert "CONTRACT VIOLATION: customer_id missing in definition" in operations
+        assert "CONTRACT VIOLATION: note missing in contract" in operations
+
     def test_a_column_the_contract_declares_and_the_sql_no_longer_produces(self):
         """`table` is CREATE OR REPLACE and safe. The build still stops."""
         prediction = _prediction()

@@ -84,16 +84,34 @@ def test_one_sided_cast_change(tmp_path, capsys, before, after):
     assert "TYPE CHANGED" in json.dumps(out)
 
 
-def test_snapshot_change_from_manifests(tmp_path, capsys):
+def test_changed_relation_quoting_with_identical_sql(tmp_path, capsys):
+    sql = "select 1 as id, 2 as tax"
+    manifest = project(tmp_path, before=sql, after=sql)
+    node = manifest["nodes"]["model.bookshop.orders"]
+    node.update(alias="order-books", relation_name='"main"."order-books"', compiled_code=sql)
+    save(tmp_path, manifest, base=True)
+    save(tmp_path, manifest)
+    assert check(tmp_path, capsys)[0] == 0
+
+    node["relation_name"] = '"main".order-books'
+    save(tmp_path, manifest)
+    code, report = check(tmp_path, capsys)
+    assert code == 2
+    assert "RELATION CHANGED (relation_name)" in json.dumps(report["models"])
+
+
+@pytest.mark.parametrize("changed_field", ["raw_code", "compiled_code"])
+def test_snapshot_change_from_manifests(tmp_path, capsys, changed_field):
     m = project(tmp_path, after="select 1 as id, 2 as tax")
     m["nodes"]["snapshot.bookshop.history"] = {
         "name": "history",
         "resource_type": "snapshot",
         "raw_code": "select id, tax from orders",
+        "compiled_code": "select id, tax from orders",
         "config": {"materialized": "snapshot", "check_cols": ["tax"]},
     }
     save(tmp_path, m, True)
-    m["nodes"]["snapshot.bookshop.history"]["raw_code"] = "select id from orders"
+    m["nodes"]["snapshot.bookshop.history"][changed_field] = "select id from orders"
     save(tmp_path, m)
     code, out = check(tmp_path, capsys)
     assert code == 2 and "history" in json.dumps(out)
@@ -114,9 +132,12 @@ def test_python_is_not_missing_sql(tmp_path, capsys, changed):
     if changed:
         m["nodes"]["model.bookshop.py_orders"]["raw_code"] = 'return df.drop("tax")'
     save(tmp_path, m)
+    manifest_mtime = (tmp_path / "target/manifest.json").stat().st_mtime
+    compiled_sql = tmp_path / "target/compiled/bookshop/models/orders.sql"
+    os.utime(compiled_sql, (manifest_mtime, manifest_mtime))
     code, out = check(tmp_path, capsys)
     assert out.get("uncompiled_models", []) == []
-    assert code == (2 if changed else 0)
+    assert code == (2 if changed else 0), out
     if changed:
         assert "Python" in json.dumps(out)
 
@@ -328,3 +349,34 @@ def test_versioned_defined_in_selection_keeps_source_refusal(tmp_path, capsys):
     timestamp = (tmp_path / "target/manifest.json").stat().st_mtime + 2
     os.utime(source, (timestamp, timestamp))
     assert check(tmp_path, capsys, "orders_v2")[0] == 2
+
+
+def test_exclude_of_duplicate_join_key_requires_review(tmp_path, capsys):
+    sql = (
+        "with books as (select 1 as id, 'sample' as title), "
+        "authors as (select 1 as id), "
+        "joined as (select books.*{author_columns} from books join authors using (id)) "
+        "select * exclude (id) from joined"
+    )
+    # DuckDB exposes the second id as id_1 at the CTE boundary.
+    project(tmp_path, sql.format(author_columns=", authors.*"), sql.format(author_columns=""))
+    assert check(tmp_path, capsys)[0] == 2
+
+
+def test_removing_cast_alias_requires_review(tmp_path, capsys):
+    query = "select cast(id as integer){alias} from (values (1)) as books(id)"
+    project(tmp_path, query.format(alias=" as id"), query.format(alias=""))
+    assert check(tmp_path, capsys)[0] == 2
+
+
+def test_python_fixture_tolerates_slow_manifest_write(tmp_path, capsys, monkeypatch):
+    original_save = save
+
+    def slow_save(root, manifest, base=False):
+        original_save(root, manifest, base)
+        path = root / (".dbt-plan/base/manifest.json" if base else "target/manifest.json")
+        future = path.stat().st_mtime + 10
+        os.utime(path, (future, future))
+
+    monkeypatch.setattr(__import__(__name__, fromlist=["save"]), "save", slow_save)
+    test_python_is_not_missing_sql(tmp_path, capsys, False)

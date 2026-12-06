@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from dbt_plan.cli import _expand_selection
-from dbt_plan.manifest import build_node_index
+from dbt_plan.manifest import build_model_id_index
 
 # stg_orders -> dim_books -> rpt_top_books, and stg_orders -> fct_orders
 _CHILD_MAP = {
@@ -24,7 +24,7 @@ _CHILD_MAP = {
     "model.p.fct_orders": [],
     "model.p.rpt_top_books": [],
 }
-_NODE_INDEX = build_node_index(
+_NODE_INDEX = build_model_id_index(
     {
         "metadata": {"project_name": "p"},
         "nodes": {
@@ -109,7 +109,7 @@ class TestUnsupportedSelectors:
 class TestCompiledNames:
     @pytest.fixture
     def index(self):
-        return build_node_index(
+        return build_model_id_index(
             {
                 "metadata": {"project_name": "p"},
                 "nodes": {

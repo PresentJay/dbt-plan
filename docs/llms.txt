@@ -2,16 +2,14 @@
 
 > Static analysis that warns about risky DDL changes before `dbt run`. Like `terraform plan`
 > for dbt. It compares compiled SQL between two revisions, predicts what DDL dbt would emit,
-> and fails CI on destructive changes. Works with any warehouse — Snowflake, BigQuery,
-> Redshift, Postgres — because it reads files rather than querying a database.
+> and uses an exit policy to report risks in CI. SQL dialects include Snowflake, BigQuery,
+> Redshift, and Postgres. See the analysis limits for supported patterns.
 
 Install with `pip install dbt-plan`. Requires Python 3.10+. The only runtime dependency is
 sqlglot.
 
-It is used the way `terraform plan` is used: before the command that changes the warehouse,
-not only in CI afterwards. `dbt-plan check` takes about 0.1 seconds once a baseline exists,
-and 0.5 seconds on a 200-model project where every model changed, so it belongs in the edit
-loop. The cost is the `dbt compile` that produces its input, which you were running anyway.
+Run `dbt-plan check` before `dbt run` or `dbt build`. It needs a saved baseline and current
+compiled artifacts. See docs/performance.md for measured CLI timings and the workloads used.
 
 The case with no cheap alternative is a macro change: no model file has a diff, yet every
 model calling the macro may gain or lose columns. dbt-plan names the affected models and
@@ -23,19 +21,15 @@ dbt-plan reads `target/compiled/**/*.sql` and `target/manifest.json`, diffs them
 saved baseline, and reports column additions/removals, materialization changes, changes an
 enforced contract will reject, and everything downstream that a dropped column breaks:
 models that name it, models that select `*` and lose it without their own file changing,
-data tests, and unit tests whose fixtures pin it down. Exit codes drive CI: 0 safe,
-1 destructive, 2 review required, 3 execution error (next minor release; see docs/exit-codes.md).
+data tests, and unit tests whose fixtures pin it down. Default exit codes are 0 for a result
+permitted by policy, 1 for destructive changes, 2 when review is required, and 3 for an execution
+error. See docs/exit-codes.md for policies and migration from older versions.
 
 It does not execute SQL, simulate `dbt run`, or connect to a warehouse. It does not judge
 `--full-refresh` behavior (a runtime flag), seed/source changes, or pre/post-hook DDL.
 
-Note on credentials: dbt-plan itself never connects, but producing its input requires
-`dbt compile`. Under dbt Core that connects, so in CI run compile where credentials already
-exist and dbt-plan reads the artifacts; a login with warehouse USAGE is usually enough
-unless project macros introspect. Under the Fusion engine `dbt compile` needs no connection
-at all, which is what makes a credential-free check on a fork's pull request possible.
-Models using introspective macros still fail to compile there, and dbt-plan reports them as
-an incomplete compile rather than analysing what is left in silence.
+Use a dbt adapter and profile with the access your project needs for compilation. Jinja and
+macros can run queries during `dbt compile`. The check itself reads the artifacts on disk.
 
 ## Risk rules
 
@@ -69,13 +63,13 @@ Being noisy is acceptable; missing a destructive change is not.
 - `dbt-plan ci-setup` — generate `.github/workflows/dbt-plan.yml`
 - `dbt-plan agent-setup` — write dbt-plan guidance into the project's `AGENTS.md`
 
-Use `--dialect` to pick the sqlglot dialect (default: snowflake).
+The manifest adapter selects the SQLGlot dialect. Use `--dialect` to override it.
+Snowflake is the fallback when the adapter is missing or unmapped.
 
-In GitHub Actions, `PresentJay/dbt-plan@v1` wraps the whole sequence: it installs
-dbt-plan, compiles the base revision and yours, and fails the job on a destructive
-verdict. It needs `actions/checkout` with `fetch-depth: 0`, and whatever credentials
-`dbt compile` needs. Keep the `pull_request` trigger -- `pull_request_target` would
-expose those credentials to code from any fork.
+The GitHub Action installs dbt-plan, compiles both revisions, and applies the selected
+fail policy. Use the matching Action and package versions shown in the README.
+Use `actions/checkout` with `fetch-depth: 0` and supply the credentials required for
+`dbt compile`. Keep the `pull_request` trigger. [Pinned Action example](https://github.com/PresentJay/dbt-plan/blob/main/README.md#ci-integration-github-actions)
 
 ## Docs
 

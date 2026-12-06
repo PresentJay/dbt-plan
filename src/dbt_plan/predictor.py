@@ -19,10 +19,11 @@ class Safety(Enum):
 
 @dataclass(frozen=True)
 class DDLOperation:
-    """A single DDL operation that will be executed."""
+    """An operation or column change to display in the DDL report."""
 
     operation: str  # "CREATE OR REPLACE TABLE", "ADD COLUMN", "DROP COLUMN", etc.
     column: str | None = None  # column name for ADD/DROP
+    informational: bool = field(default=False, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -238,8 +239,11 @@ def predict_ddl(
             safety=Safety.WARNING,
             operations=[
                 DDLOperation("REVIEW REQUIRED (snapshot)"),
-                *[DDLOperation("ADD COLUMN", col) for col in snapshot_added],
-                *[DDLOperation("DROP COLUMN", col) for col in snapshot_removed],
+                *[DDLOperation("ADD COLUMN", col, informational=True) for col in snapshot_added],
+                *[
+                    DDLOperation("DROP COLUMN", col, informational=True)
+                    for col in snapshot_removed
+                ],
             ],
             columns_added=snapshot_added,
             columns_removed=snapshot_removed,
@@ -276,8 +280,8 @@ def predict_ddl(
                 DDLOperation(reason),
                 # Carry the diff anyway: "unknown" with nothing attached tells a
                 # reviewer nothing about what to go and look at.
-                *[DDLOperation("ADD COLUMN", col) for col in unknown_added],
-                *[DDLOperation("DROP COLUMN", col) for col in unknown_removed],
+                *[DDLOperation("ADD COLUMN", col, informational=True) for col in unknown_added],
+                *[DDLOperation("DROP COLUMN", col, informational=True) for col in unknown_removed],
             ],
             columns_added=unknown_added,
             columns_removed=unknown_removed,
@@ -743,6 +747,7 @@ def analyze_cascade_impacts(
     base_columns_of: Callable[[str], list[str] | None] | None = None,
     current_columns_of: Callable[[str], list[str] | None] | None = None,
     columns_read_of: Callable[[str, str], list[str] | None] | None = None,
+    set_width_mismatch_of: Callable[[str], tuple[int, int] | None] | None = None,
 ) -> tuple[list[DDLPrediction], dict[str, list[str]]]:
     """Analyze cascade impacts of column changes on downstream nodes.
 
@@ -765,6 +770,8 @@ def analyze_cascade_impacts(
         columns_read_of: (downstream model, changed model) → the columns the first
             reads from the second, or None when that cannot be resolved. Omitted or
             refusing, the broken-ref check falls back to searching the text.
+        set_width_mismatch_of: newly incompatible positional set-operation widths
+            in a downstream model whose compiled SQL is unchanged.
 
     Returns:
         (updated_predictions, downstream_map)
@@ -851,14 +858,20 @@ def analyze_cascade_impacts(
 
             ds_mat = ds_node.materialization
             ds_osc = ds_node.on_schema_change or "ignore"
-            if ds_mat == "incremental" and ds_osc == "fail" and (cascade_added or cascade_removed):
+            failure = None
+            if ds_mat == "incremental" and ds_osc == "fail":
+                failure = "upstream schema changed, on_schema_change=fail"
+            elif ds_mat != "ephemeral" and set_width_mismatch_of:
+                if widths := set_width_mismatch_of(ds_node.name):
+                    failure = f"positional set operation has different branch widths ({widths[0]} and {widths[1]})"
+            if failure:
                 impacts.append(
                     DownstreamImpact(
                         model_name=ds_node.name,
                         materialization=ds_mat,
                         on_schema_change=ds_osc,
                         risk="build_failure",
-                        reason="upstream schema changed, on_schema_change=fail",
+                        reason=failure,
                     )
                 )
 
@@ -1117,14 +1130,16 @@ def apply_contract(
         *(f"{col} missing in contract" for col in sorted(produced - declared)),
         *_contract_type_mismatches(node, current_casts or {}, dialect),
     ]
-    if not violations:
+    operations = [DDLOperation(f"CONTRACT VIOLATION: {v}") for v in violations]
+    if len(current_columns) != len(produced):
+        operations.append(
+            DDLOperation("REVIEW REQUIRED (contract enforced, duplicate column names in SQL)")
+        )
+    if not operations:
         return prediction
 
     return replace(
         prediction,
         safety=worst_safety([prediction.safety, Safety.WARNING]),
-        operations=[
-            *(DDLOperation(f"CONTRACT VIOLATION: {v}") for v in violations),
-            *prediction.operations,
-        ],
+        operations=[*operations, *prediction.operations],
     )

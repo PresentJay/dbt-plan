@@ -6,6 +6,19 @@ from dbt_plan.formatter import CheckResult, format_github, format_json, format_t
 from dbt_plan.predictor import DDLOperation, DDLPrediction, DownstreamImpact, Safety
 
 
+def test_github_ignore_names_render_literally():
+    result = CheckResult(ignored_models=["_archive_"], unmatched_ignore_models=["`missed``"])
+    github = format_github(result)
+    assert "- ` _archive_ `" in github
+    assert "- ``` `missed`` ```" in github
+    text = format_text(result, color=False)
+    assert "- _archive_" in text
+    assert "- `missed``" in text
+    report = json.loads(format_json(result))
+    assert report["ignored_models"] == ["_archive_"]
+    assert report["unmatched_ignore_models"] == ["`missed``"]
+
+
 class TestFormatText:
     def test_destructive_output(self):
         """Destructive prediction shows DROP COLUMN in terminal output."""

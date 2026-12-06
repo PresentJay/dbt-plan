@@ -45,6 +45,34 @@ def invoke(project, *args, env=None):
     )
 
 
+@pytest.mark.parametrize("options", [("check", "--format", "json"), ("check", "--help")])
+def test_closed_stdout_is_an_execution_error(project, options):
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "dbt_plan.cli", *options, "--project-dir", str(project)],
+            stdout=writer,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+    finally:
+        os.close(writer)
+
+    assert proc.returncode == 3, proc.stderr
+    assert "standard output" in proc.stderr
+    assert "Exception ignored" not in proc.stderr and "Traceback" not in proc.stderr
+
+
+def test_default_text_omits_color_when_stdout_is_piped(project):
+    proc = invoke(project, "check")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "DESTRUCTIVE  orders" in proc.stdout
+    assert "\x1b[" not in proc.stdout
+
+
 @pytest.mark.parametrize("failure", ["base", "compiled", "manifest", "corrupt", "config", "args"])
 def test_failed_invocation_has_no_verdict(project, failure):
     import shutil

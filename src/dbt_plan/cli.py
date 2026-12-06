@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 from dbt_plan.config import ConfigError
 from dbt_plan.formatter import CheckResult, format_github, format_json, format_text
-from dbt_plan.snapshot_layout import manifest_path_root
+from dbt_plan.snapshot_layout import SnapshotLayoutError, manifest_path_root
 
 ERROR_EXIT_CODE = 3
 
@@ -66,6 +66,18 @@ def _configure_output_streams() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
+def _flush_stdout() -> None:
+    try:
+        sys.stdout.flush()
+    except OSError as exc:
+        import os
+
+        # Python flushes buffered streams again at shutdown and can replace exit 3.
+        with open(os.devnull, "w", encoding="utf-8") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        raise OSError(f"could not write standard output: {exc}") from exc
+
+
 class CompiledLayout(NamedTuple):
     """Where this project's compiled SQL is, and which of it is models."""
 
@@ -92,7 +104,12 @@ def _manifest_layout(target_dir: Path) -> tuple[str | None, tuple[str, ...]]:
             manifest = json.load(f)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None, ()
+    return _manifest_layout_data(target_dir, manifest)
 
+
+def _manifest_layout_data(
+    target_dir: Path, manifest: object
+) -> tuple[str | None, tuple[str, ...]]:
     if (
         not isinstance(manifest, dict)
         or not isinstance(manifest.get("nodes", {}), dict)
@@ -195,26 +212,59 @@ def _compilation_results(manifest_path: Path, manifest: dict) -> dict | None:
     return None
 
 
-def _compiled_input_is_current(node_id, raw, path, manifest_path, invocation, results):
-    """Validate model or test SQL before using it as evidence of safety."""
+def _compiled_input_evidence(node_id, raw, path, invocation, results) -> bool | None:
+    """Validate SQL against compilation artifacts, if they carry evidence."""
     compiled_code = raw.get("compiled_code")
     if raw.get("compiled") is False:
         return False
     try:
         if isinstance(compiled_code, str) and compiled_code != _read_diff_sql(None, path):
             return False  # Success cannot validate a replaced/orphaned file.
-        if results is not None:
-            if (raw.get("config") or {}).get("materialized") == "ephemeral":
-                # Ephemeral nodes never appear in execution results.
-                return bool(raw.get("compiled")) and isinstance(compiled_code, str)
-            return results.get(node_id) in ("success", "pass")
-        if isinstance(compiled_code, str):
-            return True
-        if invocation and isinstance(raw.get("raw_code"), str):
-            return False  # Modern parsed-only nodes lack compilation evidence.
+    except OSError:
+        return False
+    if results is not None:
+        if (raw.get("config") or {}).get("materialized") == "ephemeral":
+            # Ephemeral nodes never appear in execution results.
+            return bool(raw.get("compiled")) and isinstance(compiled_code, str)
+        return results.get(node_id) in ("success", "pass")
+    if isinstance(compiled_code, str):
+        return True
+    if invocation and isinstance(raw.get("raw_code"), str):
+        return False  # Modern parsed-only nodes lack compilation evidence.
+    return None
+
+
+def _compiled_input_is_current(node_id, raw, path, manifest_path, invocation, results):
+    """Use file age only as a fallback for current model and test inputs."""
+    evidence = _compiled_input_evidence(node_id, raw, path, invocation, results)
+    if evidence is not None:
+        return evidence
+    try:
         return path.stat().st_mtime + _STALE_TOLERANCE_SECONDS >= manifest_path.stat().st_mtime
     except OSError:
         return False
+
+
+def _mismatched_baseline_models(
+    manifest: dict,
+    model_id_index: dict,
+    compiled_paths: dict[str, Path],
+    results: dict | None = None,
+) -> list[str]:
+    """Find existing baseline SQL files contradicted by compilation evidence."""
+    invocation = (manifest.get("metadata") or {}).get("invocation_id")
+    stale = []
+    for node_id, node in model_id_index.items():
+        path = compiled_paths.get(node.name)
+        if path is None or not node_id.startswith("model."):
+            continue
+        raw = manifest["nodes"][node_id]
+        if (
+            raw.get("language") != "python"
+            and _compiled_input_evidence(node_id, raw, path, invocation, results) is False
+        ):
+            stale.append(node.name)
+    return sorted(stale)
 
 
 def _provenance_problems(
@@ -245,7 +295,9 @@ def _provenance_problems(
                 if not path.resolve().is_relative_to(root):
                     continue
                 try:
-                    content = path.read_text(encoding="utf-8")
+                    # dbt records the source with its original line endings.
+                    with path.open("r", encoding="utf-8", newline="") as stream:
+                        content = stream.read()
                 except (OSError, UnicodeError):
                     problems.append(filename)
                     continue
@@ -304,6 +356,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     identified from the manifest; only a genuinely undecidable case raises.
     """
     compiled = target_dir / "compiled"
+    raw = {}
     try:
         raw = json.loads((target_dir / "manifest.json").read_text(encoding="utf-8"))
         project = (raw.get("metadata") or {}).get("project_name")
@@ -328,7 +381,7 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
     if not compiled.exists():
         return None
 
-    root_project, model_dirs = _manifest_layout(target_dir)
+    root_project, model_dirs = _manifest_layout_data(target_dir, raw)
     # An unreadable manifest, or one with no models: fall back to dbt's default
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
@@ -369,7 +422,9 @@ def _find_compiled_dir(target_dir: Path) -> CompiledLayout | None:
 
 def _do_snapshot(args: argparse.Namespace) -> None:
     """Save current compiled state as baseline (compiled SQL + manifest)."""
-    from dbt_plan.snapshot_layout import LAYOUT_VERSION, SnapshotLayoutError, read_snapshot_layout
+    from dbt_plan.diff import iter_model_sql
+    from dbt_plan.manifest import build_model_id_index, normalize_manifest_paths
+    from dbt_plan.snapshot_layout import LAYOUT_VERSION, read_snapshot_layout
     from dbt_plan.snapshot_store import staged_snapshot
 
     project_dir = Path(args.project_dir)
@@ -426,7 +481,7 @@ def _do_snapshot(args: argparse.Namespace) -> None:
             # New snapshots must be readable. Legacy missing/corrupt manifests
             # remain reviewable by check, but must not replace a valid baseline.
             try:
-                json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+                manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise ValueError(f"Cannot read compiled input manifest.json: {exc}") from exc
             (stage / "provenance.json").write_text(
@@ -441,7 +496,18 @@ def _do_snapshot(args: argparse.Namespace) -> None:
                 encoding="utf-8",
             )
             _, staged_model_dirs = _manifest_layout(stage)
-            read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            normalize_manifest_paths(manifest)
+            stale = _mismatched_baseline_models(
+                manifest,
+                build_model_id_index(manifest),
+                {f.stem: f for f in iter_model_sql(layout.root, layout.model_dirs)},
+                _compilation_results(manifest_src, manifest),
+            )
+            if stale:
+                raise ValueError(
+                    f"compiled SQL does not match the manifest for: {', '.join(stale)}"
+                )
     except ValueError as e:
         problem = e.problem if isinstance(e, SnapshotLayoutError) else str(e)
         print(
@@ -505,13 +571,14 @@ def _gitignore_snapshots(project_dir: Path) -> None:
     banner = "# dbt-plan snapshots (ephemeral, do not commit)"
     try:
         if gitignore.exists():
-            content = gitignore.read_text(encoding="utf-8")
-            if SNAPSHOT_DIR in content:
+            content = gitignore.read_bytes()
+            if SNAPSHOT_DIR.encode("ascii") in content:
                 return
-            with gitignore.open("a", encoding="utf-8") as f:
-                if content and not content.endswith("\n"):
-                    f.write("\n")
-                f.write(f"\n{banner}\n{SNAPSHOT_DIR}\n")
+            newline = b"\r\n" if b"\r\n" in content else b"\n"
+            with gitignore.open("ab") as f:
+                if content and not content.endswith(b"\n"):
+                    f.write(newline)
+                f.write(f"\n{banner}\n{SNAPSHOT_DIR}\n".encode("ascii").replace(b"\n", newline))
             print(f"Added {SNAPSHOT_DIR} to .gitignore")
         else:
             gitignore.write_text(f"{banner}\n{SNAPSHOT_DIR}\n", encoding="utf-8")
@@ -529,7 +596,12 @@ def _do_init(args: argparse.Namespace) -> None:
     project_dir = Path(args.project_dir)
     config_path = project_dir / ".dbt-plan.yml"
 
-    if config_path.exists():
+    try:
+        if config_path.is_symlink():
+            raise FileExistsError(config_path)
+        with config_path.open("x", encoding="utf-8") as config_file:
+            config_file.write(_SAMPLE_CONFIG)
+    except FileExistsError:
         print(
             f"Config already exists: {config_path}\n"
             "Edit it directly, or delete it and re-run 'dbt-plan init'.",
@@ -537,7 +609,6 @@ def _do_init(args: argparse.Namespace) -> None:
         )
         sys.exit(ERROR_EXIT_CODE)
 
-    config_path.write_text(_SAMPLE_CONFIG, encoding="utf-8")
     print(f"Created {config_path}")
 
     _gitignore_snapshots(project_dir)
@@ -578,7 +649,7 @@ def _model_sql_inputs(manifest, model_nodes, project_dir, target_dir, compiled_d
             if Path(declared).suffix == ".py":
                 manifest_only.append(node_id)
                 continue
-            if Path(declared).suffix != ".sql" or (
+            if Path(declared).suffix.lower() != ".sql" or (
                 project_dir / declared
             ).resolve().is_relative_to(target_dir.resolve()):
                 unclassified.append(node_id)
@@ -621,6 +692,9 @@ def _do_stats(args: argparse.Namespace) -> None:
 
     try:
         manifest = load_manifest(manifest_path)
+    except SnapshotLayoutError as e:
+        print(f"Error: Invalid stats model input: {e}", file=sys.stderr)
+        sys.exit(ERROR_EXIT_CODE)
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         print(f"Error: Could not parse manifest.json: {e}", file=sys.stderr)
         sys.exit(ERROR_EXIT_CODE)
@@ -675,16 +749,14 @@ def _do_stats(args: argparse.Namespace) -> None:
             (manifest.get("metadata") or {}).get("adapter_type")
         )
         resolver = _make_table_resolver(
-            compiled_dir,
+            {f.stem: f for f in iter_model_sql(compiled_dir, model_dirs)},
             _build_relation_index(manifest, node_index, dialect=dialect),
             dialect,
-            model_dirs,
         )
         model_resolver = _make_table_resolver(
-            compiled_dir,
+            model_paths,
             _build_relation_index(manifest, sql_nodes, by_node_id=True, dialect=dialect),
             dialect,
-            sql_by_model=model_paths,
         )
         for path in model_paths.values():
             cols = extract_columns(
@@ -1177,12 +1249,9 @@ def _cascade_child_map(
 
 
 def _make_table_resolver(
-    compiled_dir,
+    sql_by_model: dict[str, Path],
     relation_index: dict[str, str],
     dialect: str,
-    model_dirs=None,
-    *,
-    sql_by_model=None,
 ):
     """Resolve a relation to the columns of the model that produces it.
 
@@ -1198,12 +1267,7 @@ def _make_table_resolver(
     aliases rather than logical names or compiled filenames.
     """
     from dbt_plan.columns import extract_columns
-    from dbt_plan.diff import iter_model_sql
 
-    if sql_by_model is None:
-        sql_by_model = (
-            {f.stem: f for f in iter_model_sql(compiled_dir, model_dirs)} if compiled_dir else {}
-        )
     cache: dict[str, list[str] | None] = {}
     in_progress: set[str] = set()
 
@@ -1236,64 +1300,84 @@ def _make_table_resolver(
     return _TableResolver(resolve, read_model)
 
 
+def _parent_graph(child_map: dict[str, list[str]]) -> dict[str, list[str]]:
+    parents: dict[str, list[str]] = {}
+    for parent, children in child_map.items():
+        for child in children:
+            parents.setdefault(child, []).append(parent)
+    return parents
+
+
+def _report_unsupported_selection(unsupported: list[str]) -> None:
+    print(
+        f"Error: --select does not support {', '.join(unsupported)}. "
+        "Use comma-separated model names with one optional '+' at either end.",
+        file=sys.stderr,
+    )
+
+
 def _expand_selection(
-    select_models: str, child_map: dict[str, list[str]], node_index: dict
+    select_models: str,
+    child_map: dict[str, list[str]],
+    node_ids: dict,
+    *,
+    base_child_map: dict[str, list[str]] | None = None,
+    base_node_ids: dict | None = None,
 ) -> tuple[set[str], list[str]]:
-    """Expand `--select` terms into the set of model names to check.
-
-    Supports the three graph operators dbt-plan already holds the graph for:
-
-        fct_orders     that model
-        fct_orders+    it and everything downstream
-        +fct_orders    it and everything upstream
-        +fct_orders+   both
-
-    `fct_orders+` is the one that earns its keep locally: "this model and what it
-    breaks" is the question the report answers anyway.
-
-    Commas union terms. Depth limits, @, selector methods, globs and empty
-    terms are unsupported; the caller rejects the entire selection. Unknown
-    names are retained so the caller can distinguish them from known unchanged
-    models. Version aliases and graph node IDs resolve to actual compiled names;
-    an unversioned family name does not implicitly select all its versions.
-    """
+    """Resolve each term and optional graph operators to compiled file names."""
     import re
 
-    from dbt_plan.manifest import find_downstream
+    from dbt_plan.manifest import model_key, reachable_nodes
 
-    names_by_id = {node.node_id: node.name for node in node_index.values()}
+    def aliases(nodes: dict) -> dict[str, set[str]]:
+        by_name: dict[str, set[str]] = {}
+        for nid, node in nodes.items():
+            by_name.setdefault(node.name, set()).add(nid)
+            by_name.setdefault(model_key(nid), set()).add(nid)
+        return by_name
+
+    def walk(anchors, nodes, children, parents, term):
+        reached = set(anchors)
+        if term.startswith("+"):
+            reached.update(reachable_nodes(anchors, parents))
+        if term.endswith("+"):
+            reached.update(reachable_nodes(anchors, children))
+        return {
+            nodes[nid].name
+            for nid in reached
+            if nid in nodes and (nid in anchors or nid.startswith("model."))
+        }
+
+    base_child_map = base_child_map or {}
+    base_node_ids = base_node_ids or {}
+    current_aliases = aliases(node_ids)
+    base_aliases = aliases(base_node_ids)
+    current_stems = {node.name for node in node_ids.values()}
+    terms = [term.strip() for term in select_models.split(",")]
+    upstream = any(term.startswith("+") for term in terms)
+    parents = _parent_graph(child_map) if upstream else {}
+    base_parents = _parent_graph(base_child_map) if upstream else {}
+
     selected: set[str] = set()
     unsupported: list[str] = []
-    parent_map: dict[str, list[str]] | None = None
-
-    for raw in (term.strip() for term in select_models.split(",")):
+    for raw in terms:
         if not re.fullmatch(r"\+?[\w-]+\+?", raw):
             unsupported.append(raw or "<empty>")
             continue
-        want_upstream = raw.startswith("+")
-        want_downstream = raw.endswith("+")
         name = raw.strip("+")
-        node = node_index.get(name)
-        selected.add(node.name if node is not None else name)
-        if node is None or not (want_upstream or want_downstream):
+        roots = current_aliases.get(name, set())
+        base_roots = base_aliases.get(name, set())
+        if not roots and not base_roots:
+            selected.add(name)  # The caller reports unknown names together.
             continue
-        if want_downstream:
-            selected.update(
-                names_by_id[nid]
-                for nid in find_downstream(node.node_id, child_map)
-                if nid in names_by_id
-            )
-        if want_upstream:
-            if parent_map is None:
-                parent_map = {}
-                for parent, children in child_map.items():
-                    for child in children:
-                        parent_map.setdefault(child, []).append(parent)
-            selected.update(
-                names_by_id[nid]
-                for nid in find_downstream(node.node_id, parent_map)
-                if nid in names_by_id
-            )
+
+        # A stable ID can carry a different file name in the other revision.
+        roots = roots | (base_roots & node_ids.keys())
+        base_roots = base_roots | (roots & base_node_ids.keys())
+        selected.update(walk(roots, node_ids, child_map, parents, raw))
+        historical = walk(base_roots, base_node_ids, base_child_map, base_parents, raw)
+        # Old edges find removals while the current graph supplies live neighbors.
+        selected.update(historical - current_stems if roots else historical)
     return selected, unsupported
 
 
@@ -1305,8 +1389,14 @@ def _do_check(args: argparse.Namespace) -> int:
     """
     # Lazy imports: sqlglot and heavy modules only loaded when actually needed
     from dataclasses import replace as _replace
+    from functools import cache
 
-    from dbt_plan.columns import extract_cast_types, extract_column_details, extract_columns
+    from dbt_plan.columns import (
+        extract_cast_types,
+        extract_column_details,
+        extract_columns,
+        new_set_width_mismatch,
+    )
     from dbt_plan.config import Config, sqlglot_dialect_for_adapter
     from dbt_plan.diff import ModelDiff, diff_compiled_dirs, iter_model_sql, iter_non_model_sql
     from dbt_plan.findings import Evidence, findings_from_result
@@ -1317,10 +1407,10 @@ def _do_check(args: argparse.Namespace) -> int:
         build_model_id_index,
         build_node_index,
         build_unit_test_index,
-        find_downstream,
         find_downstream_batch,
         load_manifest,
         model_key,
+        reachable_nodes,
     )
     from dbt_plan.predictor import (
         DDLOperation,
@@ -1331,6 +1421,7 @@ def _do_check(args: argparse.Namespace) -> int:
         apply_contract,
         attach_downstream_exposures,
         predict_ddl,
+        worst_safety,
     )
 
     project_dir = Path(args.project_dir)
@@ -1344,7 +1435,7 @@ def _do_check(args: argparse.Namespace) -> int:
     no_color = getattr(args, "no_color", False) or config.no_color
     verbose = getattr(args, "verbose", False) or config.verbose
     cli_dialect = getattr(args, "dialect", None)
-    if ack_flag := getattr(args, "acknowledge", None):
+    if (ack_flag := getattr(args, "acknowledge", None)) is not None:
         config.acknowledge_models = [m.strip() for m in ack_flag.split(",") if m.strip()]
 
     def _log(msg: str) -> None:
@@ -1428,6 +1519,9 @@ def _do_check(args: argparse.Namespace) -> int:
     # 2. Load manifests (current + base for removed model fallback)
     try:
         manifest = load_manifest(manifest_path)
+    except SnapshotLayoutError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return ERROR_EXIT_CODE
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         # JSONDecodeError: invalid JSON; OSError: file I/O error;
         # UnicodeDecodeError: non-UTF-8 file (not a subclass of OSError)
@@ -1440,6 +1534,9 @@ def _do_check(args: argparse.Namespace) -> int:
     if base_manifest_path.exists():
         try:
             base_manifest = load_manifest(base_manifest_path)
+        except SnapshotLayoutError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return ERROR_EXIT_CODE
         except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             # A manifest that exists and will not parse is a corrupted snapshot:
             # it is not the revision it claims to be, and walking past it in
@@ -1464,22 +1561,23 @@ def _do_check(args: argparse.Namespace) -> int:
     )
     _log(f"Dialect: {dialect}")
 
-    child_map = manifest.get("child_map") or {}
-    if base_manifest:
-        # Merge base child_map for removed models
-        for k, v in (base_manifest.get("child_map") or {}).items():
-            if k not in child_map:
-                child_map[k] = v
+    current_child_map = manifest.get("child_map") or {}
+    base_child_map = (base_manifest or {}).get("child_map") or {}
+    # Cascade uses baseline children for models no longer in the current graph.
+    child_map = {**base_child_map, **current_child_map}
 
     # Build O(1) lookup indexes instead of O(N) scan per model
     node_index = build_node_index(manifest)
     base_node_index = build_node_index(base_manifest) if base_manifest else {}
     node_id_index = build_model_id_index(manifest)
     base_node_id_index = build_model_id_index(base_manifest) if base_manifest else {}
-    # Index keys include version aliases; only node.name identifies a compiled file.
-    model_names = {node.name for node in node_index.values()}
-    base_model_names = {node.name for node in base_node_index.values()}
-
+    reenabled_incrementals = {
+        nid
+        for nid in (base_manifest or {}).get("disabled_model_ids", ())
+        if nid not in base_node_id_index
+        and nid in node_id_index
+        and node_id_index[nid].materialization == "incremental"
+    }
     # Manifest-only resources and configuration can change without changing SQL.
     non_sql_names: set[str] = set()
     for source, index, id_index in (
@@ -1501,10 +1599,20 @@ def _do_check(args: argparse.Namespace) -> int:
                 node = id_index.get(nid)
                 if node is not None:
                     non_sql_names.add(node.name)
+    # Index keys include version aliases; only node.name identifies a compiled file.
     model_names = {node.name for node in node_index.values()}
     base_model_names = {node.name for node in base_node_index.values()}
     current_paths = {f.stem: f for f in iter_model_sql(current_compiled, model_dirs)}
     base_paths = {f.stem: f for f in iter_model_sql(base_compiled, base_model_dirs)}
+    if base_manifest and (
+        stale := _mismatched_baseline_models(base_manifest, base_node_id_index, base_paths)
+    ):
+        print(
+            f"Error: Baseline compiled SQL does not match its manifest for: {', '.join(stale)}. "
+            "Run 'dbt compile' on the intended baseline revision and recreate the snapshot.",
+            file=sys.stderr,
+        )
+        return ERROR_EXIT_CODE
     already_changed = {d.model_name for d in model_diffs}
     metadata_fields = (
         "config",
@@ -1512,6 +1620,7 @@ def _do_check(args: argparse.Namespace) -> int:
         "database",
         "schema",
         "alias",
+        "relation_name",
         "columns",
         "language",
     )
@@ -1522,6 +1631,8 @@ def _do_check(args: argparse.Namespace) -> int:
         old_node = base_node_index.get(name)
         old = (base_manifest or {}).get("nodes", {}).get(old_node.node_id, {}) if old_node else {}
         fields = (*metadata_fields, "raw_code") if name in non_sql_names else metadata_fields
+        if node.node_id.startswith("snapshot."):
+            fields += ("compiled_code",)
         if old_node and all(raw.get(k) == old.get(k) for k in fields):
             continue
         # Ordinary new SQL models already have a file diff; missing SQL is a refusal.
@@ -1536,36 +1647,35 @@ def _do_check(args: argparse.Namespace) -> int:
             )
         )
 
-    # A deleted model is not in the diff. `dbt compile` never removes what it wrote
-    # before, so the orphaned compiled file is on both sides with identical bytes,
-    # and the MODEL REMOVED rule that exists for exactly this case could never fire
-    # in the normal flow. The manifest is the authority: a model the base manifest
-    # had and the current one does not is gone, whatever target/ still contains.
-    already = {d.model_name for d in model_diffs}
-    deleted = sorted(
-        name for name in base_model_names if name not in model_names and name not in already
-    )
+    # dbt can leave earlier compiled SQL behind after a model disappears.
+    deleted = {
+        node.name
+        for node_id, node in base_node_id_index.items()
+        if node_id not in node_id_index and node.name not in model_names
+    }
     if deleted:
-        base_sql_by_stem = {f.stem: f for f in iter_model_sql(base_compiled, base_model_dirs)}
-        for name in deleted:
-            model_diffs.append(ModelDiff(name, "removed", base_sql_by_stem.get(name), None))
-        _log(f"Deleted from the manifest, still compiled: {', '.join(deleted)}")
+        deleted_names = sorted(deleted)
+        diffs_by_name = {diff.model_name: diff for diff in model_diffs}
+        for name in deleted_names:
+            diffs_by_name[name] = ModelDiff(name, "removed", base_paths.get(name), None)
+        model_diffs = list(diffs_by_name.values())
+        _log(f"Deleted from the manifest: {', '.join(deleted_names)}")
 
     # Filter: --select. After the manifest, because `fct_orders+` needs the graph.
     select_models = getattr(args, "select", None)
     relevant_names = model_names | base_model_names
     if select_models is not None:
         select_set, unsupported = _expand_selection(
-            select_models, child_map, {**base_node_index, **node_index}
+            select_models,
+            current_child_map,
+            node_id_index,
+            base_child_map=base_child_map,
+            base_node_ids=base_node_id_index,
         )
         if not select_set and not unsupported:
             unsupported = [select_models]
         if unsupported:
-            print(
-                f"Error: --select does not support {', '.join(unsupported)}. "
-                "Use comma-separated model names with one optional '+' at either end.",
-                file=sys.stderr,
-            )
+            _report_unsupported_selection(unsupported)
             return ERROR_EXIT_CODE
         unknown = sorted(select_set - (model_names | base_model_names))
         if unknown:
@@ -1576,20 +1686,17 @@ def _do_check(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return ERROR_EXIT_CODE
-        relevant_names = set(select_set)
-        parent_map: dict[str, list[str]] = {}
-        for parent, children in child_map.items():
-            for child in children:
-                parent_map.setdefault(child, []).append(parent)
-        for name in select_set:
-            selected_node = node_index.get(name) or base_node_index.get(name)
-            if selected_node:
-                for graph in (child_map, parent_map):
-                    relevant_names.update(
-                        (node_id_index.get(nid) or base_node_id_index.get(nid)).name
-                        for nid in find_downstream(selected_node.node_id, graph)
-                        if node_id_index.get(nid) or base_node_id_index.get(nid)
-                    )
+        models_by_id = tuple(base_node_id_index.values()) + tuple(node_id_index.values())
+        selected_ids = {node.node_id for node in models_by_id if node.name in select_set}
+        consumers = reachable_nodes(selected_ids, child_map)
+        # A consumer can depend on another model's SQL as well as the selected change.
+        inputs = reachable_nodes(
+            selected_ids | {nid for nid in consumers if nid.startswith("model.")},
+            _parent_graph(child_map),
+        )
+        relevant_names = select_set | {
+            node.name for node in models_by_id if node.node_id in inputs
+        }
         before_select = len(model_diffs)
         model_diffs = [d for d in model_diffs if d.model_name in select_set]
         _log(f"Selected {len(model_diffs)} of {before_select} changed model(s)")
@@ -1609,19 +1716,14 @@ def _do_check(args: argparse.Namespace) -> int:
     # `select * from {{ ref(x) }}` names a relation, not a model. These let the
     # column resolver follow that reference into the other model's compiled SQL.
     current_table_columns = _make_table_resolver(
-        current_compiled,
+        current_paths,
         _build_relation_index(manifest, node_index, dialect=dialect),
         dialect,
-        model_dirs,
     )
-    base_table_columns = _make_table_resolver(
-        base_compiled,
-        _build_relation_index(
-            base_manifest or manifest, base_node_index or node_index, dialect=dialect
-        ),
-        dialect,
-        base_model_dirs,
+    base_relation_index = _build_relation_index(
+        base_manifest or manifest, base_node_index or node_index, dialect=dialect
     )
+    base_table_columns = _make_table_resolver(base_paths, base_relation_index, dialect)
 
     _log(f"Manifest: {len(node_index)} model(s) indexed")
     if base_node_index:
@@ -1633,11 +1735,10 @@ def _do_check(args: argparse.Namespace) -> int:
     # makes it ordinary. It matters because a model missing from *both* compiled
     # directories yields no diff entry, so it is never examined -- and with
     # nothing else changed that used to print "no model changes" and exit 0.
-    compiled_stems = {f.stem for f in iter_model_sql(current_compiled, model_dirs)}
     uncompiled_models = sorted(
         name
         for name in model_names
-        if name not in compiled_stems and name not in non_sql_names and name in relevant_names
+        if name not in current_paths and name not in non_sql_names and name in relevant_names
     )
     ignored_models.update(requested_ignores.intersection(uncompiled_models))
     uncompiled_models = [name for name in uncompiled_models if name not in requested_ignores]
@@ -1646,11 +1747,10 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # The base manifest distinguishes a genuinely new model from missing input.
     # A partial snapshot cannot establish safety, even when the diff says added.
-    base_stems = {f.stem for f in iter_model_sql(base_compiled, base_model_dirs)}
     missing_base = sorted(
         name
         for name in base_model_names
-        if name not in base_stems and name not in non_sql_names and name in relevant_names
+        if name not in base_paths and name not in non_sql_names and name in relevant_names
     )
     ignored_models.update(requested_ignores.intersection(missing_base))
     missing_base = [name for name in missing_base if name not in requested_ignores]
@@ -1740,7 +1840,7 @@ def _do_check(args: argparse.Namespace) -> int:
         elif fmt == "github":
             print(format_github(empty))
         else:
-            print(format_text(empty, color=not no_color))
+            print(format_text(empty, color=False if no_color else None))
         return _exit_code_for(empty, config.warning_exit_code, config.fail_on)
 
     # 3. For each changed model: extract columns, predict DDL
@@ -1752,8 +1852,8 @@ def _do_check(args: argparse.Namespace) -> int:
     column_evidence: dict[str, Evidence] = {}
 
     for diff in model_diffs:
-        # O(1) lookup via index instead of O(N) scan
-        node = node_index.get(diff.model_name)
+        # A current lookup alias can shadow a removed model's compiled name.
+        node = None if diff.model_name in deleted else node_index.get(diff.model_name)
         if node is None:
             node = base_node_index.get(diff.model_name)
         if node is None:
@@ -1857,7 +1957,9 @@ def _do_check(args: argparse.Namespace) -> int:
         )
         path = diff.current_path or diff.base_path
         column_evidence[diff.model_name] = Evidence(
-            "manifest" if used_manifest_columns else "compiled_sql",
+            # A Python model has no compiled SQL file; the manifest's raw_code
+            # is the only thing that established the change.
+            "manifest" if used_manifest_columns or is_python else "compiled_sql",
             "unknown" if unresolved else "conservative" if used_manifest_columns else "exact",
             "partial_unknown"
             if partial_unknown
@@ -1913,7 +2015,11 @@ def _do_check(args: argparse.Namespace) -> int:
             contract_casts = None
             if node.contract_enforced and node.column_types:
                 contract_casts = (
-                    extract_cast_types(current_sql, dialect=dialect) if current_sql else None
+                    extract_cast_types(
+                        current_sql, dialect=dialect, table_columns=current_table_columns
+                    )
+                    if current_sql
+                    else None
                 )
             prediction = apply_contract(
                 prediction, node, sql_current_cols, contract_casts, dialect
@@ -1935,6 +2041,16 @@ def _do_check(args: argparse.Namespace) -> int:
                         )
                     )
                     config_safety = Safety.WARNING
+
+            old_relation = base_raw.get("relation_name")
+            new_relation = raw_node.get("relation_name")
+            if not extra_ops and old_relation and new_relation and old_relation != new_relation:
+                extra_ops.append(
+                    DDLOperation(
+                        f"RELATION CHANGED (relation_name): {old_relation} -> {new_relation}"
+                    )
+                )
+                config_safety = Safety.WARNING
 
             if base_node.materialization != node.materialization:
                 extra_ops.append(
@@ -2006,9 +2122,17 @@ def _do_check(args: argparse.Namespace) -> int:
             "view",
             "ephemeral",
         ):
-            base_casts = extract_cast_types(base_sql, dialect=dialect) if base_sql else None
+            base_casts = (
+                extract_cast_types(base_sql, dialect=dialect, table_columns=base_table_columns)
+                if base_sql
+                else None
+            )
             current_casts = (
-                extract_cast_types(current_sql, dialect=dialect) if current_sql else None
+                extract_cast_types(
+                    current_sql, dialect=dialect, table_columns=current_table_columns
+                )
+                if current_sql
+                else None
             )
             if base_casts is not None and current_casts is not None:
                 type_ops = [
@@ -2061,6 +2185,17 @@ def _do_check(args: argparse.Namespace) -> int:
             )
             _log("  Verdict rests on manifest columns -- escalated to review required")
 
+        if node.node_id in reenabled_incrementals:
+            prediction = _replace(
+                prediction,
+                safety=worst_safety([prediction.safety, Safety.WARNING]),
+                operations=[
+                    DDLOperation(
+                        "REVIEW REQUIRED (re-enabled incremental model may reuse an existing table)"
+                    ),
+                    *prediction.operations,
+                ],
+            )
         predictions.append(prediction)
         model_node_ids[diff.model_name] = node.node_id
         model_cols[diff.model_name] = (base_cols, current_cols)
@@ -2081,18 +2216,10 @@ def _do_check(args: argparse.Namespace) -> int:
     )
     all_downstream = find_downstream_batch(list(model_node_ids.values()), cascade_child_map)
 
-    # 3c. Build compiled SQL index once (O(1) lookup instead of rglob per downstream)
-    compiled_sql_index: dict[str, Path] = {}
-    test_sql_index: dict[str, Path] = {}
-    if current_compiled:
-        for sql_file in iter_model_sql(current_compiled, model_dirs):
-            compiled_sql_index[sql_file.stem] = sql_file
-        for sql_file in iter_non_model_sql(current_compiled, model_dirs):
-            test_sql_index[sql_file.stem] = sql_file
-
-    # A partial compile can leave older test files beside current model SQL.
+    # 3c. A partial compile can leave older test files beside current model SQL.
     # Omit unverified files: cascade then reports data_test_unreadable only when
     # that test's SQL is needed, without blocking unrelated selected models.
+    test_sql_index = {f.stem: f for f in iter_non_model_sql(current_compiled, model_dirs)}
     invocation = (manifest.get("metadata") or {}).get("invocation_id")
     results = _compilation_results(manifest_path, manifest)
     for nid, raw in manifest.get("nodes", {}).items():
@@ -2105,6 +2232,18 @@ def _do_check(args: argparse.Namespace) -> int:
         ):
             del test_sql_index[name]
 
+    @cache
+    def set_width_mismatch_of(name: str) -> tuple[int, int] | None:
+        if name in already_changed or name not in base_paths:
+            return None
+        try:
+            sql = _read_diff_sql(None, current_paths.get(name))
+        except OSError:
+            return None
+        if sql is None:
+            return None
+        return new_set_width_mismatch(sql, dialect, base_table_columns, current_table_columns)
+
     # 3d. Cascade impact analysis (extracted to predictor module)
     predictions, downstream_map = analyze_cascade_impacts(
         predictions=predictions,
@@ -2113,24 +2252,58 @@ def _do_check(args: argparse.Namespace) -> int:
         all_downstream=all_downstream,
         node_index=node_index,
         base_node_index=base_node_index,
-        compiled_sql_index=compiled_sql_index,
+        compiled_sql_index=current_paths,
         child_map=cascade_child_map,
         unit_test_index=build_unit_test_index(manifest),
         data_test_index=build_data_test_index(manifest),
         test_sql_index=test_sql_index,
         base_columns_of=base_table_columns.by_model,
         current_columns_of=current_table_columns.by_model,
+        set_width_mismatch_of=set_width_mismatch_of,
         columns_read_of=_make_reference_reader(
-            compiled_sql_index,
+            current_paths,
             node_index,
             base_table_columns,
             dialect,
-            _build_relation_index(
-                base_manifest or manifest, base_node_index or node_index, dialect=dialect
-            ),
+            base_relation_index,
             model_columns=base_table_columns.by_model,
         ),
     )
+
+    @cache
+    def downstream_contract_impact(nid: str) -> DownstreamImpact | None:
+        dependent = node_id_index[nid]
+        sql = _read_diff_sql(None, current_paths.get(dependent.name))
+        columns = (
+            extract_columns(sql, dialect=dialect, table_columns=current_table_columns)
+            if sql
+            else None
+        )
+        contract = apply_contract(
+            DDLPrediction(
+                dependent.name,
+                dependent.materialization,
+                dependent.on_schema_change,
+                Safety.SAFE,
+            ),
+            dependent,
+            columns,
+            extract_cast_types(sql, dialect=dialect, table_columns=current_table_columns)
+            if sql
+            else None,
+            dialect,
+        )
+        if contract.safety == Safety.SAFE:
+            return None
+        return DownstreamImpact(
+            dependent.name,
+            dependent.materialization,
+            dependent.on_schema_change,
+            risk="contract_violation",
+            reason="; ".join(op.operation for op in contract.operations),
+            waiver_allowed=contract.known_operations,
+        )
+
     # A contract on an unchanged downstream SELECT * can break when upstream
     # columns change. Resolve its SQL independently of its declared contract.
     for pos, prediction in enumerate(predictions):
@@ -2139,36 +2312,8 @@ def _do_check(args: argparse.Namespace) -> int:
             dependent = node_id_index.get(nid)
             if dependent is None or not dependent.contract_enforced:
                 continue
-            path = compiled_sql_index.get(dependent.name)
-            sql = _read_diff_sql(None, path)
-            columns = (
-                extract_columns(sql, dialect=dialect, table_columns=current_table_columns)
-                if sql
-                else None
-            )
-            contract = apply_contract(
-                DDLPrediction(
-                    dependent.name,
-                    dependent.materialization,
-                    dependent.on_schema_change,
-                    Safety.SAFE,
-                ),
-                dependent,
-                columns,
-                extract_cast_types(sql, dialect=dialect) if sql else None,
-                dialect,
-            )
-            if contract.safety != Safety.SAFE:
-                impacts.append(
-                    DownstreamImpact(
-                        dependent.name,
-                        dependent.materialization,
-                        dependent.on_schema_change,
-                        risk="contract_violation",
-                        reason="; ".join(op.operation for op in contract.operations),
-                        waiver_allowed=contract.known_operations,
-                    )
-                )
+            if impact := downstream_contract_impact(nid):
+                impacts.append(impact)
         if len(impacts) != len(prediction.downstream_impacts):
             predictions[pos] = _replace(
                 prediction,
@@ -2244,7 +2389,11 @@ def _do_check(args: argparse.Namespace) -> int:
             )
         ):
             uid = fact.source.unique_id
-            evidence[(uid, uid, fact.rule_code)] = column_evidence[fact.source.name]
+            evidence[(uid, uid, fact.rule_code)] = (
+                Evidence("manifest", "unknown", "baseline_model_disabled")
+                if uid in reenabled_incrementals and fact.rule_code == "ddl.review_required"
+                else column_evidence[fact.source.name]
+            )
     check_result.findings = findings_from_result(
         fact_result, manifest, base_manifest=base_manifest, evidence=evidence
     )
@@ -2254,7 +2403,7 @@ def _do_check(args: argparse.Namespace) -> int:
     elif fmt == "github":
         print(format_github(check_result))
     else:
-        print(format_text(check_result, color=not no_color))
+        print(format_text(check_result, color=False if no_color else None))
 
     # 5. Exit code
     return _exit_code_for(check_result, config.warning_exit_code, config.fail_on)
@@ -2381,14 +2530,17 @@ jobs:
           dbt compile
           code=0
           report="$RUNNER_TEMP/dbt-plan-report.json"
-          # Override only the new policy; retain legacy warning codes and acknowledgements.
+          # The wrapper owns the gate and keeps legacy warning opt-out and acknowledgements.
           # Older pinned packages ignore this environment variable (no new CLI flag).
           export DBT_PLAN_FAIL_ON=warning
-          if ! policy=$(python -c 'from dbt_plan.config import Config; print("destructive" if Config.load().warning_exit_code == 0 else "warning")'); then
+          if ! warning_code=$(python -c 'from dbt_plan.config import Config; print(Config.load().warning_exit_code)'); then
             echo "::error::Could not resolve dbt-plan warning policy"
             exit 3
           fi
-          export DBT_PLAN_FAIL_ON="$policy"
+          case "$warning_code" in
+            0) export DBT_PLAN_FAIL_ON=destructive ;;
+            1) export DBT_PLAN_WARNING_EXIT_CODE=2 ;; # Code 1 identifies active destructive findings.
+          esac
           dbt-plan check --format json > "$report" || code=$?
           # Older releases also used codes 1/2 for execution failures. No report
           # means no verdict, regardless of a user-selected warning policy.
@@ -2461,14 +2613,17 @@ jobs:
           esac
           rendered=0
           markdown="$RUNNER_TEMP/dbt-plan-report.md"
-          # Override only the new policy; retain legacy warning codes and acknowledgements.
+          # Match the policy used to capture the JSON report.
           # Older pinned packages ignore this environment variable (no new CLI flag).
           export DBT_PLAN_FAIL_ON=warning
-          if ! policy=$(python -c 'from dbt_plan.config import Config; print("destructive" if Config.load().warning_exit_code == 0 else "warning")'); then
+          if ! warning_code=$(python -c 'from dbt_plan.config import Config; print(Config.load().warning_exit_code)'); then
             echo "::error::Could not resolve dbt-plan warning policy"
             exit 3
           fi
-          export DBT_PLAN_FAIL_ON="$policy"
+          case "$warning_code" in
+            0) export DBT_PLAN_FAIL_ON=destructive ;;
+            1) export DBT_PLAN_WARNING_EXIT_CODE=2 ;;
+          esac
           dbt-plan check --format github > "$markdown" || rendered=$?
           case "$rendered" in
             0|1|2)
@@ -2663,17 +2818,6 @@ def _do_agent_setup(args: argparse.Namespace) -> None:
     print(f"Coding agents that read {path.name} will pick this up automatically.")
 
 
-def _is_snapshot_path(status_line: str) -> bool:
-    """True when a `git status --porcelain` line is only dbt-plan's own snapshot.
-
-    Matched as a path prefix, not a substring: someone's `models/.dbt-plan-notes.md`
-    is their work, and treating it as ours would leave it out of the stash and then
-    out of the baseline.
-    """
-    path = status_line[3:].strip().strip('"')
-    return path == SNAPSHOT_DIR.rstrip("/") or path.startswith(SNAPSHOT_DIR)
-
-
 def _do_run(args: argparse.Namespace) -> int:
     """One-command check: compile baseline, compile current, run check.
 
@@ -2690,16 +2834,33 @@ def _do_run(args: argparse.Namespace) -> int:
     import subprocess
 
     from dbt_plan.config import Config
+    from dbt_plan.stash import (
+        CheckoutError,
+        HeadRestoreError,
+        StashError,
+        borrowed_head,
+        clean_worktree,
+        merge_base,
+        worktree_status,
+    )
 
     project_dir = Path(args.project_dir)
     target_dir = getattr(args, "target_dir", "target")
-    fmt = getattr(args, "format", None) or "text"
+    fmt = getattr(args, "format", None)
     no_color = getattr(args, "no_color", False)
     verbose = getattr(args, "verbose", False)
     dialect = getattr(args, "dialect", None)
     select = getattr(args, "select", None)
     acknowledge = getattr(args, "acknowledge", None)
     against = getattr(args, "against", None)
+
+    if select is not None:
+        # Validate syntax before running subprocesses or replacing the baseline.
+        # Checks against compiled model names still happen in _do_check.
+        _, unsupported = _expand_selection(select, {}, {})
+        if unsupported:
+            _report_unsupported_selection(unsupported)
+            return ERROR_EXIT_CODE
 
     # Resolve compile command: CLI flag > config (env + file)
     config = Config.load(project_dir, fail_on=getattr(args, "fail_on", None))
@@ -2727,8 +2888,13 @@ def _do_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
+    executable = Path(compile_argv[0])
+    if not executable.is_absolute() and executable.name != compile_argv[0]:
+        compile_argv[0] = str((project_dir / executable).absolute())
     try:
-        result = subprocess.run([compile_argv[0], "--version"], capture_output=True)
+        result = subprocess.run(
+            [compile_argv[0], "--version"], capture_output=True, cwd=str(project_dir)
+        )
     except FileNotFoundError:
         result = None
     if result is None or result.returncode != 0:
@@ -2745,14 +2911,7 @@ def _do_run(args: argparse.Namespace) -> int:
 
     # 1. Check for uncommitted changes
     try:
-        git_status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=str(project_dir),
-        )
+        git_status = worktree_status(project_dir)
     except FileNotFoundError:
         print(
             "Error: git not found. The 'run' command requires git to manage baseline snapshots.\n"
@@ -2767,19 +2926,11 @@ def _do_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
-    # dbt-plan's own snapshot is not the user's work. Counting it would stash it,
-    # and the pop then collides with the snapshot this run is about to write --
-    # leaving their real changes in the stash. `snapshot` gitignores it, so this
-    # only matters when that could not be written.
-    has_changes = any(
-        line.strip() and not _is_snapshot_path(line) for line in git_status.stdout.splitlines()
-    )
+    has_changes = bool(git_status.stdout.strip())
 
     # 2. Say what the baseline is. Without `--against`, it is your last commit --
     # so a change you already committed is not in the comparison at all, and the
     # only way to notice used to be reading the source.
-    from dbt_plan.stash import CheckoutError, StashError, borrowed_head, clean_worktree, merge_base
-
     baseline_ref = None
     if against:
         try:
@@ -2825,8 +2976,11 @@ def _do_run(args: argparse.Namespace) -> int:
                 cwd=str(project_dir),
             )
             if compile_base.returncode != 0:
+                diagnostic = "\n".join(
+                    output for output in (compile_base.stderr, compile_base.stdout) if output
+                )
                 print(
-                    f"Error: compile failed for baseline:\n{compile_base.stderr}",
+                    f"Error: compile failed for baseline:\n{diagnostic}",
                     file=sys.stderr,
                 )
                 return ERROR_EXIT_CODE
@@ -2835,6 +2989,9 @@ def _do_run(args: argparse.Namespace) -> int:
             _do_snapshot(argparse.Namespace(project_dir=str(project_dir), target_dir=target_dir))
         if stash.stashed and not stash.restore_failed:
             _log("Restored your changes.")
+    except HeadRestoreError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return ERROR_EXIT_CODE
     except CheckoutError as e:
         print(
             f"Error: could not check out the baseline: {e}\n"
@@ -2844,8 +3001,7 @@ def _do_run(args: argparse.Namespace) -> int:
         return ERROR_EXIT_CODE
     except StashError as e:
         print(
-            "Error: could not stash your uncommitted changes, so a clean "
-            f"baseline cannot be compiled:\n{e}\n"
+            f"Error: could not prepare a clean Git baseline:\n{e}\n"
             "  Check git status and any recovery instructions above before retrying, or use\n"
             "  the manual workflow: dbt compile -> dbt-plan snapshot -> dbt-plan check",
             file=sys.stderr,
@@ -2866,8 +3022,11 @@ def _do_run(args: argparse.Namespace) -> int:
         cwd=str(project_dir),
     )
     if compile_curr.returncode != 0:
+        diagnostic = "\n".join(
+            output for output in (compile_curr.stderr, compile_curr.stdout) if output
+        )
         print(
-            f"Error: compile failed for current:\n{compile_curr.stderr}",
+            f"Error: compile failed for current:\n{diagnostic}",
             file=sys.stderr,
         )
         return ERROR_EXIT_CODE
@@ -2924,6 +3083,12 @@ def _main() -> None:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command")
+    acknowledge_help = (
+        "Comma-separated affected resource names to acknowledge. "
+        "Findings on other resources still count. "
+        "An empty value clears inherited acknowledgements. "
+        "Also settable via DBT_PLAN_ACKNOWLEDGE or acknowledge_models in .dbt-plan.yml."
+    )
 
     # snapshot
     snap = subparsers.add_parser("snapshot", help="Save current compiled state as baseline")
@@ -2965,9 +3130,9 @@ def _main() -> None:
     check.add_argument(
         "-s",
         "--select",
-        default=None,
+        action="append",
         help=(
-            "Union of comma-separated model names; optional '+' includes upstream "
+            "Union of comma-separated or repeated model selections; optional '+' includes upstream "
             "and/or downstream. Use explicit version names (fct_orders_v2). "
             "Unsupported syntax and unknown names exit 3."
         ),
@@ -2982,11 +3147,7 @@ def _main() -> None:
         "--acknowledge",
         default=None,
         metavar="MODELS",
-        help=(
-            "Comma-separated models whose destructive change has been reviewed. "
-            "They are still reported, but stop failing the build. "
-            "Also settable via DBT_PLAN_ACKNOWLEDGE or acknowledge_models in .dbt-plan.yml"
-        ),
+        help=acknowledge_help,
     )
     check.add_argument(
         "-v",
@@ -3061,7 +3222,9 @@ def _main() -> None:
     )
     run_cmd.add_argument("--project-dir", default=".", help="dbt project directory (default: .)")
     run_cmd.add_argument(
-        "--target-dir", default="target", help="dbt target directory (default: target)"
+        "--target-dir",
+        default="target",
+        help="Output directory produced by the compile command (default: target)",
     )
     run_cmd.add_argument(
         "--format",
@@ -3073,7 +3236,7 @@ def _main() -> None:
         "--no-color",
         action="store_true",
         default=False,
-        help="Disable colored output",
+        help="Disable colored output (auto-disabled when piped)",
     )
     run_cmd.add_argument(
         "--against",
@@ -3088,9 +3251,9 @@ def _main() -> None:
     run_cmd.add_argument(
         "-s",
         "--select",
-        default=None,
+        action="append",
         help=(
-            "Union of comma-separated model names; optional '+' includes upstream "
+            "Union of comma-separated or repeated model selections; optional '+' includes upstream "
             "and/or downstream. Use explicit version names (fct_orders_v2). "
             "Unsupported syntax and unknown names exit 3."
         ),
@@ -3105,11 +3268,7 @@ def _main() -> None:
         "--acknowledge",
         default=None,
         metavar="MODELS",
-        help=(
-            "Comma-separated models whose destructive change has been reviewed. "
-            "They are still reported, but stop failing the build. "
-            "Also settable via DBT_PLAN_ACKNOWLEDGE or acknowledge_models in .dbt-plan.yml"
-        ),
+        help=acknowledge_help,
     )
     run_cmd.add_argument(
         "-v",
@@ -3127,10 +3286,12 @@ def _main() -> None:
         "--compile-command",
         default=None,
         help="Command to compile dbt project (default: 'dbt compile'). "
-        "Examples: 'uv run dbt compile', 'poetry run dbt compile'",
+        "Relative executable paths start in --project-dir.",
     )
 
     args = parser.parse_args()
+    if getattr(args, "select", None) is not None:
+        args.select = ",".join(args.select)
 
     if args.command is None:
         parser.print_help()
@@ -3159,7 +3320,10 @@ def main() -> None:
     managers in run unwind before this boundary, preserving recovery behavior.
     """
     try:
-        _main()
+        try:
+            _main()
+        finally:
+            _flush_stdout()
     except ConfigError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(ERROR_EXIT_CODE)

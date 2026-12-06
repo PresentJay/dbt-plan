@@ -27,6 +27,46 @@ def test_union_casts_use_left_projection():
     ) == {"a": "INT"}
 
 
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("duckdb", "(select 1 as id union all by name select 2 as id, 3 as region)"),
+        ("snowflake", "select 1 as id union all by name select 2 as id, 3 as region"),
+        ("bigquery", "select 1 as id full outer union all by name select 2 as id, 3 as region"),
+        ("duckdb", "select * from (select 1 as id union all by name select 2 as region) t"),
+        ("duckdb", "select unnest({'id': 1, 'region': 2}) as payload"),
+        ("duckdb", r"select columns(*) as '\0' from (select 1 as id, 2 as region) t"),
+        ("duckdb", "with c as (select unnest({'id': 1}) as payload) select * from c"),
+    ],
+)
+def test_unsupported_output_shape_does_not_supply_columns_or_casts(dialect, sql):
+    assert extract_columns(sql, dialect=dialect) is None
+    assert extract_cast_types(sql, dialect=dialect) is None
+
+
+@pytest.mark.parametrize("suffix", ["", " union all select 3 as id, 4 as region"])
+def test_parenthesized_output_uses_the_cte_in_its_own_scope(suffix):
+    sql = "(with carrier as (select cast(1 as bigint) as id, 2 as region) select * from carrier)"
+    kwargs = {"dialect": "duckdb", "table_columns": lambda name: ["id"]}
+    assert extract_columns(sql + suffix, **kwargs) == ["id", "region"]
+    assert extract_cast_types(sql + suffix, **kwargs) == {"id": "BIGINT"}
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+def test_cte_star_with_forward_reference_requires_review(recursive):
+    sql = (
+        f"(with {'recursive ' if recursive else ''}current_data as (select * from carrier), "
+        "carrier as (select 1 as id) select * from current_data)"
+    )
+    columns = extract_columns(sql, dialect="duckdb", table_columns=lambda name: ["id", "region"])
+    assert columns is None
+
+
+def test_scalar_subquery_with_unnest_keeps_its_explicit_output_name():
+    sql = "select (select max(value) from unnest([1, 2]) t(value)) as maximum"
+    assert extract_columns(sql, dialect="duckdb") == ["maximum"]
+
+
 @pytest.mark.parametrize("projection", ["*", "r.*"])
 @pytest.mark.parametrize(
     "suffix", ["pivot (sum(v) for k in ('a','b'))", "unpivot (value for name in (k, v))"]

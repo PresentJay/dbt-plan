@@ -98,6 +98,38 @@ class TestADeletedModelIsReported:
         assert _check(project) == 0
         assert "no model changes detected" in capsys.readouterr().out
 
+    def test_changed_orphan_sql_does_not_hide_a_deleted_model(self, tmp_path, capsys):
+        project = _project(tmp_path, base_models=["keep", "doomed"], current_models=["keep"])
+        orphan = project / "target/compiled/p/models/doomed.sql"
+        orphan.write_text("SELECT 1 AS a, 2 AS b, 3 AS c", encoding="utf-8")
+
+        assert _check(project, format="json", fail_on="destructive") == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["models"][0]["operations"] == [
+            {"operation": "MODEL REMOVED", "column": None}
+        ]
+        removed = next(f for f in report["findings"] if f["rule_code"] == "ddl.model_removed")
+        assert removed["source"]["unique_id"] == "model.p.doomed"
+        assert removed["evidence"]["compiled_path"] == ".dbt-plan/base/compiled/models/doomed.sql"
+
+    def test_current_version_alias_does_not_supply_deleted_model_metadata(self, tmp_path, capsys):
+        project = _project(
+            tmp_path, base_models=["keep", "doomed_v2"], current_models=["keep", "renamed_v2"]
+        )
+        manifest_path = project / "target/manifest.json"
+        current = json.loads(manifest_path.read_text(encoding="utf-8"))
+        versioned = current["nodes"].pop("model.p.renamed_v2")
+        versioned.update(name="doomed", version=2)
+        versioned["config"]["materialized"] = "ephemeral"
+        current["nodes"]["model.p.doomed.v2"] = versioned
+        manifest_path.write_text(json.dumps(current), encoding="utf-8")
+
+        assert _check(project, format="json", fail_on="destructive") == 1
+        report = json.loads(capsys.readouterr().out)
+        deleted = next(model for model in report["models"] if model["model_name"] == "doomed_v2")
+        assert deleted["materialization"] == "incremental"
+        assert deleted["safety"] == "destructive"
+
     def test_ignore_models_still_applies(self, tmp_path, capsys, monkeypatch):
         project = _project(tmp_path, base_models=["keep", "doomed"], current_models=["keep"])
         assert _check(project, format="json") == 1

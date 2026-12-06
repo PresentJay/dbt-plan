@@ -134,7 +134,7 @@ class TestRefusals:
 
     def test_circular_cte_reference_terminates_and_refuses(self):
         sql = "with a as (select * from b), b as (select * from a) select * from a"
-        assert cols(sql) == ["*"]
+        assert cols(sql) is None
 
     def test_a_cte_resolving_to_nothing_refuses(self):
         """An empty column list would compare equal to any other empty list."""

@@ -9,8 +9,11 @@ import io
 import json
 import re
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+
+from dbt_plan.snapshot_layout import manifest_path_root
 
 _VERSION_TAIL = re.compile(r"^v[0-9]+$")
 _SNAPSHOT_GAP = re.compile(r"(?:\s+|\{#.*?#\})*", re.S)
@@ -206,6 +209,22 @@ class ModelNode:
     column_types: dict[str, str] = field(default_factory=dict)
 
 
+def normalize_manifest_paths(manifest: dict) -> None:
+    """Translate relative paths from dbt's Windows artifacts for local lookup."""
+    for section in ("nodes", "macros", "unit_tests", "exposures"):
+        entries = manifest.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for entry in entries.values():
+            if not isinstance(entry, dict):
+                continue
+            for key in ("path", "original_file_path"):
+                value = entry.get(key)
+                if isinstance(value, str) and "\\" in value:
+                    manifest_path_root(value)
+                    entry[key] = value.replace("\\", "/")
+
+
 def load_manifest(manifest_path: str | Path) -> dict:
     """Load and parse manifest.json, keeping only the sections dbt-plan reads.
 
@@ -216,6 +235,7 @@ def load_manifest(manifest_path: str | Path) -> dict:
     path = Path(manifest_path)
     with path.open("r", encoding="utf-8") as f:
         full = json.load(f)
+    normalize_manifest_paths(full)
     result = {
         "nodes": full.get("nodes") or {},
         "child_map": full.get("child_map") or {},
@@ -224,6 +244,9 @@ def load_manifest(manifest_path: str | Path) -> dict:
         "exposures": full.get("exposures") or {},
         "source_dirs": _source_dirs(full),
     }
+    disabled = full.get("disabled")
+    if isinstance(disabled, dict) and disabled:
+        result["disabled_model_ids"] = [uid for uid in disabled if uid.startswith("model.")]
     result.update(_source_provenance(full))
     del full
     return result
@@ -397,7 +420,9 @@ def _input_model(input_expr: str) -> str:
     return _resolve_input_model(input_expr, {}, {})
 
 
-def _resolve_input_model(input_expr: str, manifest: dict, test_node: dict) -> str:
+def _resolve_input_model(
+    input_expr: str, manifest: dict, test_node: dict, tested_node: dict | None = None
+) -> str:
     """Resolve ref version/package through dependencies to the actual compiled name."""
     try:
         call = ast.parse(input_expr.strip(), mode="eval").body
@@ -414,8 +439,24 @@ def _resolve_input_model(input_expr: str, manifest: dict, test_node: dict) -> st
     name = args[-1]
     package = args[0] if len(args) == 2 else None
     version = keywords.get("v", keywords.get("version"))
+    # dbt records given refs on the model under test. Some manifests list them on the test.
+    match = (
+        _dependency_model(name, package, version, manifest, tested_node) if tested_node else None
+    )
+    if match is None:
+        match = _dependency_model(name, package, version, manifest, test_node)
+    return _fixture_model_key(match, name, version)
+
+
+def _dependency_model(
+    name: str,
+    package: str | None,
+    version: str | int | float | None,
+    manifest: dict,
+    owner: dict,
+) -> tuple[str, dict] | None:
     nodes = manifest.get("nodes") or {}
-    dependencies = (test_node.get("depends_on") or {}).get("nodes") or []
+    dependencies = (owner.get("depends_on") or {}).get("nodes") or []
     candidates = []
     for nid in dependencies:
         node = nodes.get(nid) or {}
@@ -436,8 +477,14 @@ def _resolve_input_model(input_expr: str, manifest: dict, test_node: dict) -> st
         ]
         if len(latest) == 1:
             candidates = latest
-    if len(candidates) == 1:
-        nid, node = candidates[0]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _fixture_model_key(
+    match: tuple[str, dict] | None, name: str, version: str | int | float | None
+) -> str:
+    if match:
+        nid, node = match
         return PurePosixPath(node["path"]).stem if node.get("path") else model_key(nid)
     return f"{name}_v{version}" if version is not None else name
 
@@ -450,19 +497,32 @@ def build_unit_test_index(manifest: dict) -> dict[str, UnitTestNode]:
         if config.get("enabled") is False:
             continue
         tested_model = node.get("model") or ""
+        expect_model = tested_model
+        target = None
+        version = node.get("version")
+        if model_parts := tested_model.split():
+            package = node.get("package_name")
+            if not package and node_id.startswith("unit_test."):
+                package = node_id.split(".")[1]
+            # dbt may keep "name version" in model, even after expanding tests per version.
+            target = _dependency_model(model_parts[0], package, version, manifest, node)
+            if version is not None:
+                expect_model = _fixture_model_key(target, model_parts[0], version)
 
         fixtures: list[UnitTestFixture] = []
         expect_cols, expect_reason = _fixture_columns(node.get("expect") or {})
         fixtures.append(
             UnitTestFixture(
                 label="expect",
-                model=tested_model,
+                model=expect_model,
                 columns=expect_cols,
                 unreadable_reason=expect_reason,
             )
         )
         for given in node.get("given") or []:
-            input_model = _resolve_input_model(given.get("input") or "", manifest, node)
+            input_model = _resolve_input_model(
+                given.get("input") or "", manifest, node, target[1] if target else None
+            )
             if not input_model:
                 continue  # a source, or something that is not a ref()
             given_cols, given_reason = _fixture_columns(given)
@@ -623,38 +683,28 @@ def find_node_by_name(name: str, manifest: dict) -> ModelNode | None:
     return None
 
 
+def reachable_nodes(node_ids: Iterable[str], graph: dict[str, list[str]]) -> set[str]:
+    """Walk once from all roots, returning the roots and every reachable node."""
+    visited = set(node_ids)
+    queue = deque(visited)
+    while queue:
+        current = queue.popleft()
+        for child in graph.get(current) or []:
+            if child not in visited:
+                visited.add(child)
+                queue.append(child)
+    return visited
+
+
 def find_downstream(
     node_id: str,
     child_map: dict[str, list[str]],
     models_only: bool = True,
 ) -> list[str]:
-    """Find all recursive downstream dependents of a node.
-
-    Uses BFS with visited set for cycle protection.
-    Filters out test/source nodes when models_only=True.
-
-    Returns:
-        Sorted list of downstream node_ids (excluding starting node).
-    """
-    visited = {node_id}
-    queue: deque[str] = deque()
-    result: list[str] = []
-
-    for child in child_map.get(node_id) or []:
-        if child not in visited:
-            visited.add(child)
-            queue.append(child)
-
-    while queue:
-        current = queue.popleft()
-        if not models_only or current.startswith("model."):
-            result.append(current)
-        for child in child_map.get(current) or []:
-            if child not in visited:
-                visited.add(child)
-                queue.append(child)
-
-    return sorted(result)
+    """Find sorted downstream dependents, excluding the starting node."""
+    reachable = reachable_nodes([node_id], child_map)
+    reachable.remove(node_id)
+    return sorted(nid for nid in reachable if not models_only or nid.startswith("model."))
 
 
 def find_downstream_batch(

@@ -2,8 +2,8 @@
 
 Build, test, and lint dbt-plan from source on Windows with a standard Python
 installation and PowerShell 5.1 — no `make`, WSL, or Unix toolchain required.
-The transcript at the bottom was recorded on a native Windows host (see the
-Environment notes) and every command in it is exactly as run.
+The transcript at the bottom records a native Windows run of dbt-plan 0.16.0.
+Use the quickstart below for current `main`.
 
 ## Requirements
 
@@ -120,12 +120,10 @@ error this way, so pin the package and the Action together before upgrading.
 
 ## Skipped tests and optional integration
 
-A test that needs a tool or extra the quickstart does not install **skips**
-rather than fails. Everything else passes. For example,
-`tests/test_dbt_e2e.py` skips without the `dbt` extra and a database adapter;
-fixture-regeneration tests skip unless the pinned dbt-core version is present;
-and the composite-Action shell tests skip when Bash is absent
-(`shutil.which("bash")`):
+Tests can skip when optional tools or extras are missing. Real dbt tests need
+Core and DuckDB. The compiled fixture check skips if dbt is absent and checks
+the pinned versions when it is installed. Composite Action tests need Bash.
+Use `-rs` to see which checks ran in your environment.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_compiled_fixture.py -rs -q
@@ -145,8 +143,7 @@ those tiers run there. Setting up real dbt end-to-end tests (a target adapter,
 profiles, dbt-core) is documented in [CONTRIBUTING](../CONTRIBUTING.md); it is
 not claimed to work with only the test extra.
 
-On the machine that recorded the transcript the full suite ends with the
-environment-dependent failures that are expected there:
+The 0.16.0 run recorded these failures on that machine:
 
 ```text
 FAILED tests/test_cli.py::TestSnapshotPathValidation::test_snapshot_rejects_base_dir_escaping_project
@@ -159,17 +156,15 @@ FAILED tests/test_mutation_analysis.py::TestMutation10_RemoveSymlinkCheck::test_
 7 failed, 1992 passed, 106 skipped in 94.60s (0:01:34)
 ```
 
-The symlink tests fail with `OSError: [WinError 1314] A required privilege is
-not held by the client` because creating links needs the SeCreateSymbolicLink
-privilege (or Developer Mode / an elevated prompt), and the two
-`test_large_manifest` tests time out at this machine's scale. These fail
-identically on a pristine clone with no local edits. If you see a **different**
-failure, report it — that is a real signal.
+In that run, the symlink tests hit `WinError 1314` and the two large-manifest
+tests timed out. Check the current commit's Windows CI and report failures
+you reproduce, including Python version and the error from the run.
+[Symlink fixture permissions](https://github.com/PresentJay/dbt-plan/issues/376)
 
 ## Environment notes
 
-The transcript below was recorded on an isolated clone of current `main`, on a
-native Windows host:
+The transcript below was recorded on an isolated clone at dbt-plan 0.16.0 on a
+native Windows host.
 
 - Windows PowerShell 5.1, `$PSVersionTable.PSVersion` = 5.1.26100
 - OS report: `Microsoft Windows NT 10.0.26200.0`

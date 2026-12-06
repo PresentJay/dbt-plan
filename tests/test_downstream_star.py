@@ -19,6 +19,57 @@ import pytest
 
 from dbt_plan.manifest import ModelNode
 from dbt_plan.predictor import Safety, analyze_cascade_impacts, predict_ddl
+from tests.test_audit24_cli import check, project, save
+
+
+@pytest.mark.parametrize("operator", ["union all", "intersect", "except"])
+def test_unchanged_positional_set_requires_matching_branch_widths(tmp_path, capsys, operator):
+    manifest = project(tmp_path, config={"materialized": "view"})
+    readers = {
+        "drift": ("select * from orders", ["orders"]),
+        "stable": ("select id, 0 as fee from orders", ["orders"]),
+        "direct": (f"select 0 as id, 0 as fee {operator} select * from orders", ["orders"]),
+        "left_star": (f"select * from drift {operator} select * from stable", ["drift", "stable"]),
+        "right_star": (
+            f"select * from stable {operator} select * from drift",
+            ["stable", "drift"],
+        ),
+        "both_shrink": (
+            f"select * from drift {operator} select * from orders",
+            ["drift", "orders"],
+        ),
+        "by_name": (
+            "select * from stable union all by name select * from drift",
+            ["stable", "drift"],
+        ),
+        "already_bad": (
+            f"select 0 as a, 1 as b, 2 as c {operator} select * from orders",
+            ["orders"],
+        ),
+        "unknown": (f"select * from external_data {operator} select * from orders", ["orders"]),
+    }
+    for name, (sql, parents) in readers.items():
+        uid = f"model.bookshop.{name}"
+        deps = [f"model.bookshop.{parent}" for parent in parents]
+        manifest["nodes"][uid] = {
+            "name": name,
+            "original_file_path": f"models/{name}.sql",
+            "config": {"materialized": "view"},
+            "depends_on": {"nodes": deps},
+        }
+        for parent in deps:
+            manifest["child_map"].setdefault(parent, []).append(uid)
+        for directory in ("target/compiled/bookshop/models", ".dbt-plan/base/compiled/models"):
+            (tmp_path / directory / f"{name}.sql").write_text(sql)
+    save(tmp_path, manifest, base=True)
+    save(tmp_path, manifest)
+
+    code, report = check(tmp_path, capsys)
+
+    failures = [f for f in report["findings"] if f["rule_code"] == "cascade.build_failure"]
+    assert {f["affected"]["name"] for f in failures} == {"direct", "left_star", "right_star"}
+    assert all(f["severity"] == "warning" for f in failures)
+    assert code == 2
 
 
 def _node(name, materialization="incremental", on_schema_change="sync_all_columns"):

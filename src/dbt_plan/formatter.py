@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections import deque
 from dataclasses import dataclass, field
@@ -198,6 +199,11 @@ def _has_nothing_to_report(result: CheckResult) -> bool:
     )
 
 
+def _github_code_span(value: str) -> str:
+    delimiter = "`" * (max((len(run) for run in re.findall(r"`+", value)), default=0) + 1)
+    return f"{delimiter} {value} {delimiter}"
+
+
 def _ignore_sections(result: CheckResult, *, github: bool = False) -> list[str]:
     lines = []
     for heading, names in (
@@ -207,7 +213,9 @@ def _ignore_sections(result: CheckResult, *, github: bool = False) -> list[str]:
         if names:
             lines.append(("#### " if github else "") + heading + ":")
             lines.append("")
-            lines.extend(f"- {name}" for name in sorted(set(names)))
+            lines.extend(
+                f"- {_github_code_span(name) if github else name}" for name in sorted(set(names))
+            )
             lines.append("")
     return lines
 

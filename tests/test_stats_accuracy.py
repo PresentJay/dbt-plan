@@ -167,12 +167,19 @@ def test_stats_does_not_match_a_model_to_an_orphan_with_the_same_stem(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "declared", ["./models/orders.sql", "models//orders.sql", "models/./orders.sql"]
+    ("declared", "compiled"),
+    [
+        ("./models/orders.sql", "models/orders.sql"),
+        ("models//orders.sql", "models/orders.sql"),
+        ("models/./orders.sql", "models/orders.sql"),
+        ("models/orders.SQL", "models/orders.SQL"),
+        (r"models\nested\orders.sql", "models/nested/orders.sql"),
+    ],
 )
-def test_stats_normalized_model_paths(tmp_path, capsys, declared):
+def test_stats_normalized_model_paths(tmp_path, capsys, declared, compiled):
     nid, node = _model_node("orders")
     node.update(path="orders.sql", original_file_path=declared)
-    _write_stats_project(tmp_path, {nid: node}, {"models/orders.sql": "select 1 as id"})
+    _write_stats_project(tmp_path, {nid: node}, {compiled: "select 1 as id"})
     report, text = _stats_report(tmp_path, capsys)
     assert report["summary"]["model_sql"]["compiled"] == 1
     assert report["summary"]["model_sql"]["readable"] == 1

@@ -6,6 +6,8 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+SQL_FILE_GLOB = "*.[sS][qQ][lL]"
+
 
 def iter_model_sql(root: Path, model_dirs: Sequence[str] | None = None) -> Iterator[Path]:
     """Yield the compiled SQL files under `root` that are models.
@@ -28,7 +30,7 @@ def iter_model_sql(root: Path, model_dirs: Sequence[str] | None = None) -> Itera
 
     Symlinks are skipped so a link cannot pull in a file outside the project.
     """
-    for f in root.rglob("*.sql"):
+    for f in root.rglob(SQL_FILE_GLOB):
         if f.is_symlink() or f.is_dir():
             continue
         parts = f.relative_to(root).parts
@@ -62,7 +64,7 @@ def iter_non_model_sql(root: Path, model_dirs: Sequence[str]) -> Iterator[Path]:
     Neither is a model, so this is the complement of `iter_model_sql` -- the same
     rule read the other way round.
     """
-    for f in root.rglob("*.sql"):
+    for f in root.rglob(SQL_FILE_GLOB):
         if f.is_symlink() or f.is_dir():
             continue
         parts = f.relative_to(root).parts

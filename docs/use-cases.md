@@ -165,17 +165,13 @@ and nothing tells you that one of them is `incremental` with `on_schema_change:
 sync_all_columns`, where a vanished column means dbt issues `DROP COLUMN` against a table
 that has data in it.
 
-Compile and ask:
+Before editing, run `dbt compile && dbt-plan snapshot` on the baseline revision.
+After changing the macro, run `dbt compile && dbt-plan check`. The report includes
+the dropped column.
 
-```
-$ dbt compile && dbt-plan check
-
-dbt-plan -- 1 model(s) changed
-
+```text
 DESTRUCTIVE  fct_orders (incremental, sync_all_columns)
   DROP COLUMN  pipeline_version
-
-dbt-plan: 1 checked, 0 safe, 0 warning, 1 destructive
 ```
 
 Not a single model file was touched, and the column is named.
@@ -186,20 +182,12 @@ has to be in the loop rather than in someone's head.
 
 ### 2. A pull request from a fork, on Fusion
 
-A contributor forks your dbt project and opens a pull request. Warehouse
-credentials are not available to that workflow, and should not be — that is the
-whole point of the restriction.
+A fork pull request can run dbt-plan when its workflow has compiled artifacts
+for both revisions. Compiling those artifacts depends on the engine, adapter,
+and macros in the project.
 
-Every warehouse-connected tool is unavailable here. Whether dbt-plan is depends
-on which engine compiles the project, and the difference is not cosmetic.
-
-**On dbt Core this does not work.** dbt-plan itself never connects, but producing
-its input does: `dbt compile` connects, and a fork pull request has no secrets to
-connect with. `dbt-plan ci-setup` generates a workflow that says so plainly rather
-than failing later with a driver error.
-
-**On the Fusion engine it does.** Fusion compiles without a warehouse connection.
-Verified against a Snowflake profile pointing at an account that does not exist:
+An earlier Fusion smoke test compiled a three-model example using a Snowflake
+profile that pointed at a nonexistent account.
 
 ```
 dbt-fusion 2.0.0-preview.218
@@ -207,37 +195,15 @@ Finished 'compile' successfully for target 'dev' [3.1s]
 Processed: 3 models | 3 total | 3 success
 ```
 
-Three models compiled, `manifest.json` written, nothing dialled out. So this runs
-with no credentials at all:
-
-```yaml
-on: pull_request          # not pull_request_target — no secrets, deliberately
-
-jobs:
-  plan:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read      # no secrets needed, so none are granted
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - run: pip install dbt-plan
-
-      - run: |
-          git checkout ${{ github.event.pull_request.base.sha }}
-          dbt compile && dbt-plan snapshot
-          git checkout ${{ github.event.pull_request.head.sha }}
-          dbt compile
-          dbt-plan check --format github >> $GITHUB_STEP_SUMMARY
-
-      - run: dbt-plan check   # exit 1 blocks the merge
-```
+For your own workflow, install the compiler and verify it can compile both
+revisions with the access available on the runner. Use the pinned Action example
+to snapshot the baseline and check the current revision. Keep the `pull_request`
+trigger. [Action setup](../README.md#ci-integration-github-actions)
 
 #### The boundary: introspective macros
 
-A macro that queries the warehouse — `run_query`, `get_column_values`,
-`adapter.get_columns_in_relation` — needs a connection even under Fusion, and the
-models using it fail to compile:
+A macro that queries the warehouse needs a connection. In the same Fusion test,
+the model with an introspective macro failed to compile while three others succeeded.
 
 ```
 [error] [DbConnectionFailed (dbt1300)]: [Snowflake] 261004 (08004): failed to auth
@@ -245,8 +211,8 @@ models using it fail to compile:
 Summary: 4 total | 3 success | 1 error
 ```
 
-Only those models fail; the rest still compile. dbt-plan does not quietly analyse
-what is left — it names what is missing:
+When dbt-plan checks those partial artifacts, it names the model whose compiled
+SQL is missing.
 
 ```
 DESTRUCTIVE  fct_orders (incremental, sync_all_columns)

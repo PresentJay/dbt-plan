@@ -100,22 +100,23 @@ class Config:
     def _load_file(self, project_dir: Path) -> None:
         """Load .dbt-plan.yml if it exists. Simple key: value parser."""
         config_path = project_dir / ".dbt-plan.yml"
-        if not config_path.exists():
-            return
-
         try:
             text = config_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
+            if isinstance(exc, FileNotFoundError) and not config_path.is_symlink():
+                return
             raise ConfigError(f"Could not read configuration {config_path}: {exc}") from exc
 
         # Strip BOM that some editors prepend to UTF-8 files
-        text = text.lstrip("\ufeff")
-
-        lines = text.splitlines()
+        lines = [
+            self._strip_inline_comment(line).rstrip()
+            for line in text.lstrip("\ufeff").splitlines()
+        ]
+        root_indent = min((len(line) - len(line.lstrip()) for line in lines if line), default=0)
         list_keys = {"ignore_models", "acknowledge_models"}
-        known_keys = list_keys | {
-            "fail_on",
-            "warning_exit_code",
+        policy_keys = list_keys | {"fail_on", "warning_exit_code"}
+        policy_lines: dict[str, int] = {}
+        known_keys = policy_keys | {
             "format",
             "no_color",
             "verbose",
@@ -128,8 +129,11 @@ class Config:
         while line_number < len(lines):
             raw_line = lines[line_number]
             line_number += 1
-            stripped_line = self._strip_inline_comment(raw_line).strip()
+            stripped_line = raw_line.strip()
             if not stripped_line:
+                continue
+            if len(raw_line) - len(raw_line.lstrip()) != root_indent:
+                self._warn_config(project_dir, line_number, "cannot understand nested setting")
                 continue
 
             if ":" not in stripped_line:
@@ -148,48 +152,53 @@ class Config:
                 self._warn_config(project_dir, line_number, f"cannot understand {key}")
                 continue
 
+            if key in policy_keys:
+                if key in policy_lines:
+                    raise ConfigError(
+                        f"{config_path}:{line_number}: duplicate policy setting {key!r} "
+                        f"(first defined on line {policy_lines[key]})"
+                    )
+                policy_lines[key] = line_number
+
             if key in list_keys and not value:
                 values = []
-                key_indent = len(raw_line) - len(raw_line.lstrip())
+                item_indent = None
                 while line_number < len(lines):
                     list_line = lines[line_number]
-                    list_content = self._strip_inline_comment(list_line).strip()
+                    list_content = list_line.strip()
                     if not list_content:
                         line_number += 1
                         continue
                     list_indent = len(list_line) - len(list_line.lstrip())
-                    if list_indent <= key_indent:
+                    if list_indent <= root_indent:
                         break
                     line_number += 1
-                    if not list_content.startswith("-"):
+                    if item_indent is None:
+                        item_indent = list_indent
+                    marker, *item = list_content.split(maxsplit=1)
+                    if list_indent != item_indent or marker != "-":
                         self._warn_config(
                             project_dir,
                             line_number,
                             f"cannot understand {key} list item",
                         )
                         continue
-                    item = list_content[1:].strip()
                     if item:
-                        values.append(self._unquote_scalar(item))
+                        values.append(self._unquote_scalar(item[0]))
                 setattr(self, key, values)
                 continue
 
-            value = self._unquote_scalar(self._strip_inline_comment(value).strip())
-
-            if key == "ignore_models":
+            if key in list_keys:
                 # Parse bracket list: [model1, model2] or comma-separated
                 parsed = self._parse_inline_list(value)
                 if parsed is None:
                     self._warn_config(project_dir, line_number, f"cannot understand {key}")
                 else:
-                    self.ignore_models = parsed
-            elif key == "acknowledge_models":
-                parsed = self._parse_inline_list(value)
-                if parsed is None:
-                    self._warn_config(project_dir, line_number, f"cannot understand {key}")
-                else:
-                    self.acknowledge_models = parsed
-            elif key == "fail_on":
+                    setattr(self, key, parsed)
+                continue
+
+            value = self._unquote_scalar(value)
+            if key == "fail_on":
                 # Validate after overrides, just like reserved warning_exit_code.
                 self.fail_on = value
             elif key == "warning_exit_code":
@@ -271,7 +280,24 @@ class Config:
             return None
         if value.startswith("["):
             value = value[1:-1].strip()
-        return [cls._unquote_scalar(item.strip()) for item in value.split(",") if item.strip()]
+        items = []
+        quote = None
+        start = 0
+        for index, char in enumerate(value):
+            if char in ("'", '"'):
+                if char == quote:
+                    quote = None
+                elif quote is None:
+                    quote = char
+            elif char == "," and quote is None:
+                items.append(value[start:index])
+                start = index + 1
+            elif char in "[]{}" and quote is None:
+                return None
+        if quote is not None:
+            return None
+        items.append(value[start:])
+        return [cls._unquote_scalar(item.strip()) for item in items if item.strip()]
 
     @staticmethod
     def _warn_config(project_dir: Path, line_number: int, message: str) -> None:
@@ -295,9 +321,9 @@ class Config:
             if dialect.isalnum():
                 self.dialect = dialect
                 self.dialect_explicit = True
-        if ignore := os.environ.get("DBT_PLAN_IGNORE_MODELS"):
+        if (ignore := os.environ.get("DBT_PLAN_IGNORE_MODELS")) is not None:
             self.ignore_models = [m.strip() for m in ignore.split(",") if m.strip()]
-        if ack := os.environ.get("DBT_PLAN_ACKNOWLEDGE"):
+        if (ack := os.environ.get("DBT_PLAN_ACKNOWLEDGE")) is not None:
             self.acknowledge_models = [m.strip() for m in ack.split(",") if m.strip()]
         if wec := os.environ.get("DBT_PLAN_WARNING_EXIT_CODE"):
             try:
