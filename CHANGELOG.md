@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Start the MCP server from the MCP Registry entry. Clients imported it as
   `uvx dbt-plan`, which ran the analysis CLI and exited; the entry now runs
   `dbt-plan-mcp` with the `mcp` extra. (#386)
+- Ignore compiled SQL a previous revision left in a shared target directory
+  when snapshotting, so a second `run` after a model moved model-paths reports
+  the same drop instead of failing on misplaced SQL. SQL no manifest model
+  explains still refuses the snapshot, with guidance to use a fresh target.
+  (#346)
 
 ### Changed
 
