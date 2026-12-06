@@ -55,9 +55,10 @@ commit it names today.
 
 ## What the wrapper installs
 
-On that released commit, and in the current `action.yml`, `version` defaults to
-`''`. The input arrives through the environment
-(`VERSION: ${{ inputs.version }}`). The install step then branches:
+`version` defaults to `''` and arrives through the environment
+(`VERSION: ${{ inputs.version }}`). The install step branches on it.
+
+**At the `v0.16.0` tag**, the released wrapper runs:
 
 ```bash
 if [ -n "$VERSION" ]; then
@@ -68,9 +69,23 @@ fi
 dbt-plan --version
 ```
 
-A non-empty `VERSION` installs that distribution. An empty `VERSION` installs
-whatever release pip currently selects for the name `dbt-plan`. The step prints
-`dbt-plan --version` so the job log shows the CLI that was installed.
+**On current `main`**, the empty branch asks pip to upgrade:
+
+```bash
+    if [ -n "$VERSION" ]; then
+      pip install --quiet "dbt-plan==$VERSION"
+    else
+      pip install --quiet --upgrade dbt-plan
+    fi
+```
+
+A non-empty `VERSION` installs that distribution in both versions. An empty
+`VERSION` installs whatever release pip currently selects for the name
+`dbt-plan`; on `main` it first upgrades a `dbt-plan` that the job environment
+already has, while the `v0.16.0` wrapper can leave an existing, older version in
+place. Pin `version`, or install into a fresh environment, when that difference
+matters. Both versions print `dbt-plan --version` so the job log shows the CLI
+that was installed.
 
 `tests/test_action_yml.py` loads this `action.yml` and checks that the wrapper
 stays aligned with the CLI it invokes. Input names used above (`version`,
@@ -84,13 +99,18 @@ file. The `version` value is not interpolated into the `run:` script.
 further packages those dependencies allow, at the moment the job runs. The pin
 selects the dbt-plan distribution. It leaves that resolved dependency set, the
 Python patch level, and the runner image unpinned, so it is not a fully
-reproducible environment. Use a lockfile in the bookstore project when the rest
-of the environment must stay frozen.
+reproducible environment.
+
+A project lockfile only constrains this install when the workflow installs
+through it, for example by running `uv sync --locked` itself before the action.
+The action's own step is a plain `pip install`, so a lockfile that the job never
+uses does not change what the wrapper installs.
 
 ## Empty, explicit, and unchanged
 
 **Empty package version.** Omit `version`, or set `version: ''`. Both reach the
-default. The install step runs `pip install --quiet dbt-plan`.
+default. At `v0.16.0` the install step runs `pip install --quiet dbt-plan`; on
+current `main` it runs `pip install --quiet --upgrade dbt-plan`.
 
 ```yaml
 - uses: PresentJay/dbt-plan@v0.16.0
@@ -100,8 +120,9 @@ default. The install step runs `pip install --quiet dbt-plan`.
 ```
 
 The `@v0.16.0` ref still selects the 0.16.0 wrapper. The empty input still
-installs the current package. The pip requirement is `$VERSION` or the bare
-name `dbt-plan`; the `uses:` ref stays on the wrapper.
+installs whatever release pip selects for the name `dbt-plan`, without the
+`--upgrade` that current `main` adds. The pip requirement is `$VERSION` or the
+bare name `dbt-plan`; the `uses:` ref stays on the wrapper.
 
 **Explicit package version.** `version: '0.16.0'` takes the other branch:
 `pip install --quiet "dbt-plan==$VERSION"`. The same input works with a tag or
