@@ -46,7 +46,9 @@ def _make_project(tmp_path, *, models_sql=None, manifest=None, base_sql=None, ba
     return project_dir
 
 
-def _make_check_args(project_dir, fmt="text", no_color=True, manifest=None, select=None):
+def _make_check_args(
+    project_dir, fmt="text", no_color=True, manifest=None, select=None, max_cascade_lines=None
+):
     """Build an argparse.Namespace for _do_check."""
     import argparse
 
@@ -60,6 +62,7 @@ def _make_check_args(project_dir, fmt="text", no_color=True, manifest=None, sele
         select=select,
         verbose=False,
         dialect=None,
+        max_cascade_lines=max_cascade_lines,
     )
 
 
@@ -165,6 +168,150 @@ def test_check_reuses_a_shared_contract_and_keeps_each_roots_impact(tmp_path, ca
             for impact in model["downstream_impacts"]
         )
     assert sum(call.args[1].node_id == dependent for call in contracts.call_args_list) == 1
+
+
+def _make_cascade_project(tmp_path, n_children=12):
+    """A project where `orders` drops a column and n children inherit it via SELECT *.
+
+    Each child is incremental + sync_all_columns, so the inherited drop is a
+    reported impact rather than a harmless rebuild (a view child loses nothing).
+    Manifests are backdated so the compiled SQL counts as current for the
+    cascade filter, which otherwise drops children whose files predate the
+    manifest by more than a second.
+    """
+    import os
+    import time
+
+    before = {"orders": "SELECT 1 AS id, 2 AS amount"}
+    after = {"orders": "SELECT 1 AS id"}
+    # Fully-qualified relation, as dbt-compiled SQL has it: a bare table name
+    # does not resolve through the ref() column expansion, so the inherited
+    # drop degrades to an unresolved inherited_change warning.
+    children = {
+        f"child_{i:02d}": 'SELECT * FROM "db"."schema"."orders"' for i in range(n_children)
+    }
+    before.update(children)
+    after.update(children)
+
+    def manifest(sql):
+        nodes = {
+            "model.p.orders": {
+                "name": "orders",
+                "compiled": True,
+                "compiled_code": sql["orders"],
+                "relation_name": '"db"."schema"."orders"',
+                "config": {"materialized": "incremental"},
+                "unrendered_config": {"on_schema_change": "sync_all_columns"},
+            }
+        }
+        child_map = {"model.p.orders": []}
+        for name, code in children.items():
+            nid = f"model.p.{name}"
+            nodes[nid] = {
+                "name": name,
+                "compiled": True,
+                "compiled_code": code,
+                "relation_name": f'"db"."schema"."{name}"',
+                "config": {"materialized": "incremental"},
+                "unrendered_config": {"on_schema_change": "sync_all_columns"},
+                "depends_on": {"nodes": ["model.p.orders"]},
+            }
+            child_map["model.p.orders"].append(nid)
+        return {"metadata": {"project_name": "p"}, "nodes": nodes, "child_map": child_map}
+
+    project = _make_project(
+        tmp_path,
+        base_sql=before,
+        models_sql=after,
+        base_manifest=manifest(before),
+        manifest=manifest(after),
+    )
+    old = time.time() - 60
+    for manifest_path in (
+        project / "target" / "manifest.json",
+        project / ".dbt-plan" / "base" / "manifest.json",
+    ):
+        os.utime(manifest_path, (old, old))
+    return project
+
+
+class TestMaxCascadeLines:
+    """#102: the cascade line cap is configurable (CLI > env > file > default 10)."""
+
+    def test_default_cap_is_ten(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        assert _do_check(_make_check_args(project)) == 1
+        out = capsys.readouterr().out
+        assert out.count(">> ") == 11  # 10 impacts + the held-back line
+        assert ">> ... and 2 more -- use --format json for all of them" in out
+
+    def test_config_file_cap(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        (project / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        assert _do_check(_make_check_args(project)) == 1
+        out = capsys.readouterr().out
+        assert out.count(">> ") == 4  # 3 impacts + the held-back line
+        assert ">> ... and 9 more -- use --format json for all of them" in out
+
+    def test_cli_flag_beats_env_and_file(self, tmp_path, capsys, monkeypatch):
+        project = _make_cascade_project(tmp_path)
+        (project / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        monkeypatch.setenv("DBT_PLAN_MAX_CASCADE_LINES", "5")
+        assert _do_check(_make_check_args(project, max_cascade_lines=2)) == 1
+        out = capsys.readouterr().out
+        assert out.count(">> ") == 3
+        assert ">> ... and 10 more -- use --format json for all of them" in out
+
+    def test_env_beats_file(self, tmp_path, capsys, monkeypatch):
+        project = _make_cascade_project(tmp_path)
+        (project / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        monkeypatch.setenv("DBT_PLAN_MAX_CASCADE_LINES", "5")
+        assert _do_check(_make_check_args(project)) == 1
+        out = capsys.readouterr().out
+        assert out.count(">> ") == 6
+        assert ">> ... and 7 more -- use --format json for all of them" in out
+
+    def test_zero_from_cli_shows_everything(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        assert _do_check(_make_check_args(project, max_cascade_lines=0)) == 1
+        out = capsys.readouterr().out
+        assert out.count(">> ") == 12
+        assert "more -- use --format json" not in out
+
+    def test_negative_cli_value_is_an_error(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        assert _do_check(_make_check_args(project, max_cascade_lines=-1)) == 3
+        assert "max-cascade-lines" in capsys.readouterr().err
+
+    def test_json_is_complete_under_a_cap(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        (project / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        assert _do_check(_make_check_args(project, fmt="json")) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert len(report["models"][0]["downstream_impacts"]) == 12
+
+    def test_github_format_honours_the_cap(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        (project / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        assert _do_check(_make_check_args(project, fmt="github")) == 1
+        out = capsys.readouterr().out
+        assert out.count("INHERITED_DROP") == 3
+        assert "- ... and 9 more -- use `--format json` for all of them" in out
+
+    def test_cli_flag_via_argv(self, tmp_path, capsys):
+        project = _make_cascade_project(tmp_path)
+        with (
+            patch(
+                "sys.argv",
+                ["dbt-plan", "check", "--project-dir", str(project), "--max-cascade-lines", "3"],
+            ),
+            pytest.raises(SystemExit) as error,
+        ):
+            main()
+        assert error.value.code == 1
+        out = capsys.readouterr().out
+        assert out.count(">> ") == 4
+        assert ">> ... and 9 more -- use --format json for all of them" in out
 
 
 @pytest.mark.parametrize(

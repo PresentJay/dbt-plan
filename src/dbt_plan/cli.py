@@ -555,6 +555,10 @@ _SAMPLE_CONFIG = """\
 # Output format: text, github, json (default: text)
 # format: text
 
+# Cascade impacts printed per model in text/github output (default: 10).
+# 0 means no limit; --format json always carries all of them.
+# max_cascade_lines: 10
+
 # SQL dialect for parsing. Left unset, dbt-plan reads the adapter that produced
 # your manifest, so this is only needed to override that.
 # Supports any sqlglot dialect: snowflake, bigquery, postgres, mysql, etc.
@@ -1452,6 +1456,14 @@ def _do_check(args: argparse.Namespace) -> int:
     cli_dialect = getattr(args, "dialect", None)
     if (ack_flag := getattr(args, "acknowledge", None)) is not None:
         config.acknowledge_models = [m.strip() for m in ack_flag.split(",") if m.strip()]
+    if (mcl := getattr(args, "max_cascade_lines", None)) is not None:
+        if mcl < 0:
+            print(
+                "Error: --max-cascade-lines must be 0 or greater (0 means no limit).",
+                file=sys.stderr,
+            )
+            return ERROR_EXIT_CODE
+        config.max_cascade_lines = mcl
 
     def _log(msg: str) -> None:
         if verbose:
@@ -1845,6 +1857,7 @@ def _do_check(args: argparse.Namespace) -> int:
             uncompiled_models=uncompiled_models,
             stale_sources=stale_sources,
             baseline_problem=baseline_problem,
+            max_cascade_lines=config.max_cascade_lines,
             analysis=analysis,
             ignored_models=sorted(ignored_models),
             unmatched_ignore_models=unmatched_ignore_models,
@@ -2364,6 +2377,7 @@ def _do_check(args: argparse.Namespace) -> int:
         stale_sources,
         acknowledge_models=config.acknowledge_models,
         baseline_problem=baseline_problem,
+        max_cascade_lines=config.max_cascade_lines,
         analysis=analysis,
         ambiguous_resources=_ambiguous_acknowledgement_names(manifest, base_manifest or {}),
         ignored_models=sorted(ignored_models),
@@ -2868,6 +2882,7 @@ def _do_run(args: argparse.Namespace) -> int:
     dialect = getattr(args, "dialect", None)
     select = getattr(args, "select", None)
     acknowledge = getattr(args, "acknowledge", None)
+    max_cascade_lines = getattr(args, "max_cascade_lines", None)
     against = getattr(args, "against", None)
 
     if select is not None:
@@ -3072,6 +3087,7 @@ def _do_run(args: argparse.Namespace) -> int:
         select=select,
         acknowledge=acknowledge,
         fail_on=config.fail_on,
+        max_cascade_lines=max_cascade_lines,
     )
     return _do_check(check_args)
 
@@ -3147,6 +3163,16 @@ def _main() -> None:
         choices=["text", "github", "json"],
         default=None,
         help="Output format: text (terminal), github (markdown), json (programmatic)",
+    )
+    check.add_argument(
+        "--max-cascade-lines",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Cascade impacts printed per model in text/github output (default: 10). "
+            "0 means no limit; --format json always carries all of them."
+        ),
     )
     check.add_argument(
         "--no-color",
@@ -3258,6 +3284,16 @@ def _main() -> None:
         choices=["text", "github", "json"],
         default=None,
         help="Output format (default: text)",
+    )
+    run_cmd.add_argument(
+        "--max-cascade-lines",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Cascade impacts printed per model in text/github output (default: 10). "
+            "0 means no limit; --format json always carries all of them."
+        ),
     )
     run_cmd.add_argument(
         "--no-color",

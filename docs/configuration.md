@@ -120,16 +120,35 @@ Colored terminal output is on by default only when stdout is a terminal, and is
 stderr. It is the first thing to turn on when a report does not match what you
 expected.
 
+### `max_cascade_lines`
+
+One `SELECT *` chain can put every model in the project downstream of one
+change, so text and github output print at most 10 cascade impacts per model
+and count the rest (`... and 189 more -- use --format json for all of them`).
+`max_cascade_lines` changes that cap: a pull request comment may want 3, while
+someone triaging an incident in a terminal wants all of them.
+
+```yaml
+# .dbt-plan.yml
+max_cascade_lines: 3   # 0 for no limit
+```
+
+Impacts are sorted worst-first before the cut, so a smaller cap only ever hides
+the least severe, and `--format json` still carries every impact whatever the
+cap is. A negative value is not a setting: the config file and environment
+variable ignore it (with a warning from the file), and the CLI flag rejects it.
+
 ### Where each setting can be set
 
 Every setting has a config-file key, an environment variable, and a `check`
 flag. Precedence is the usual one: CLI flag > environment variable > config file > default.
 
-| Setting  | Config file key | Environment variable | `check` flag  |
-|----------|-----------------|----------------------|---------------|
-| format   | `format`        | `DBT_PLAN_FORMAT`    | `--format`    |
-| no_color | `no_color`      | `DBT_PLAN_NO_COLOR`  | `--no-color`  |
-| verbose  | `verbose`       | `DBT_PLAN_VERBOSE`   | `--verbose`   |
+| Setting           | Config file key     | Environment variable           | `check` flag           |
+|-------------------|---------------------|--------------------------------|------------------------|
+| format            | `format`            | `DBT_PLAN_FORMAT`              | `--format`             |
+| no_color          | `no_color`          | `DBT_PLAN_NO_COLOR`            | `--no-color`           |
+| verbose           | `verbose`           | `DBT_PLAN_VERBOSE`             | `--verbose`            |
+| max_cascade_lines | `max_cascade_lines` | `DBT_PLAN_MAX_CASCADE_LINES`  | `--max-cascade-lines`  |
 
 ```yaml
 # .dbt-plan.yml
