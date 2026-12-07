@@ -9,8 +9,8 @@
 
 ## Checklist
 
-- [ ] A test fails without this change and passes with it
-- [ ] `make test` and `make lint` pass
+- [ ] For behavior changes, a regression test fails before the fix and passes after it. For documentation, I verified the changed examples or links where applicable.
+- [ ] `make test` and `make lint` pass. I included the commands, results and reasons for any skips.
 - [ ] No new runtime dependency (sqlglot is the only one)
 - [ ] Nothing here can return SAFE when columns could not be extracted
 - [ ] I have run this and can explain why it is correct

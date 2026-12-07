@@ -17,33 +17,27 @@ negotiable; this one is the reason the tool exists.
 
 ## Development setup
 
-**You never need warehouse credentials to work on dbt-plan.** That is unusual for a
-tool in the dbt ecosystem, and it is a direct consequence of what the tool is: it
-reads compiled SQL and `manifest.json` from disk and never connects to anything.
-Fixtures are checked in, the end-to-end tests compile against duckdb in memory, and
-`tests/test_invariants.py` fails the build if a warehouse driver or a network
-library is ever imported. Clone, `uv sync`, run the tests.
+The fixtures are checked in and the dbt integration tests use local DuckDB.
+For the `make` workflow, install Git, uv, Make and Bash. Python 3.12 matches the
+required integration job. For PowerShell commands, see [developing on Windows](docs/development-windows.md).
 
 ```bash
 git clone https://github.com/PresentJay/dbt-plan
 cd dbt-plan
-uv sync --extra test --extra dbt   # or: pip install -e ".[dev,dbt]"
-make test                          # the full suite
+UV_PYTHON=3.12 make dev
+uv build
+make test
+make lint
 ```
 
-The `dbt` extra enables `tests/test_dbt_e2e.py`, which compiles real projects
-with DuckDB. Its `run` cases use a real Git repository and real `dbt compile`
-to check repeated execution after `init`, destructive findings, and recovery
-from baseline/current compile failures, including staged and untracked work.
-Without the extra, this integration tier skips. Run `pytest -rs` to see why
-anything skipped; the required `integrations` CI job treats a skip as a failure.
+`make dev` installs pytest and Ruff (`dev`), Core and DuckDB (`dbt`), and the
+MCP SDK (`mcp`) in `.venv` using `uv.lock`. `uv build` creates the local wheel
+and source distribution used by the packaging tests.
 
-If those tests skip complaining that `dbt_plan is not importable`, your virtualenv
-lost the editable install:
-
-```bash
-uv pip install --reinstall-package dbt-plan -e .
-```
+For a focused parser test or the sample report, the `test` extra is enough.
+With only that extra, optional integration tests may skip. Run
+`uv run --extra test pytest -rs` to see the reasons. The required `integrations`
+job uses pinned dbt versions and fails on skips in its suite.
 
 ## Making a change
 
@@ -63,6 +57,11 @@ GitHub Action installed in your own dbt project. It shows the current commit,
 whether CI is waiting for approval or running, and the result with links to failed
 jobs and steps. You do not need to ask a maintainer to interpret an approval wait
 as a test failure.
+
+If the status comment is missing or delayed, open the PR's **Checks** tab and
+look for `CI` on the current commit. If the run has no jobs yet, look up the
+commit in the [CI workflow runs](https://github.com/PresentJay/dbt-plan/actions/workflows/ci.yml)
+to see whether it is waiting for execution approval.
 
 | Comment | Who can use it | What happens |
 |---|---|---|
@@ -128,24 +127,17 @@ you out.
 
 ## Architecture
 
-```text
-src/dbt_plan/
-├── columns.py      # SQLGlot column extraction (multi-dialect)
-├── config.py       # .dbt-plan.yml + env var configuration
-├── predictor.py    # DDL prediction rules + cascade analysis
-├── manifest.py     # manifest.json parsing, node index, downstream BFS
-├── diff.py         # compiled SQL directory comparison with caching
-├── formatter.py    # text (color) / GitHub markdown / JSON output
-├── stash.py        # git stash lifetime for `dbt-plan run`
-└── cli.py          # CLI: snapshot, check, init, stats, run, ci-setup
-```
+| Start here | What it owns |
+|------------|--------------|
+| [`cli.py`](src/dbt_plan/cli.py) | Command options and `_do_check`, which validates inputs and coordinates the analysis. |
+| [`config.py`](src/dbt_plan/config.py) and [`snapshot_layout.py`](src/dbt_plan/snapshot_layout.py) | Configuration and the compiled-input layout used by `check`, `snapshot` and `stats`. Snapshot writes and integrity checks live in the other `snapshot_*.py` modules. |
+| [`diff.py`](src/dbt_plan/diff.py) and [`columns.py`](src/dbt_plan/columns.py) | Compare compiled files and derive column names from SQL. |
+| [`manifest.py`](src/dbt_plan/manifest.py) and [`predictor.py`](src/dbt_plan/predictor.py) | Read dbt metadata and dependencies, predict DDL, and find downstream effects. |
+| [`findings.py`](src/dbt_plan/findings.py) and [`formatter.py`](src/dbt_plan/formatter.py) | Build the findings shared by text, GitHub Markdown and JSON reports. |
+| [`stash.py`](src/dbt_plan/stash.py) | Manage Git state during `dbt-plan run`. |
+| [`src/dbt_plan_mcp/server.py`](src/dbt_plan_mcp/server.py) | Wrap the CLI for MCP tools and validate the CLI report. |
 
-Data flow: `diff_compiled_dirs` → `extract_columns` → `predict_ddl` →
-`find_downstream_batch` → `format_text/github/json`
-
-See [docs/design-notes.md](docs/design-notes.md) for why the pieces are shaped
-this way — particularly why there is no warehouse connection, and where the DDL
-prediction table comes from.
+See [design notes](docs/design-notes.md) for the project boundaries and DDL rules.
 
 ## Things worth knowing before you change them
 
@@ -165,12 +157,12 @@ prediction table comes from.
 
 ```bash
 make test          # everything, verbose
-make test-quick    # faster, quieter
+make test-quick    # the same suite with quieter output
 make test-cov      # in-process coverage report (threshold 85%)
 make lint          # ruff check
 make format        # ruff format
-pytest -k sync     # by name pattern
-pytest -rs         # show skip reasons
+uv run --extra test pytest -k sync   # by name pattern
+uv run --extra test pytest -rs        # show skip reasons
 ```
 
 The coverage floor measures Python executed in the pytest process. It does not
@@ -200,19 +192,20 @@ fixtures. Runtime timestamps, invocation IDs, absolute compiled paths, and
 adapter macro internals are excluded. Negative controls verify that SQL, schema,
 configuration, and dependency drift are detected.
 
-Use the same fixture toolchain as the required integrations job:
+Run the fixture check after `make dev`, which installs the pinned fixture
+toolchain from `uv.lock`. The test compiles in a temporary directory.
 
 ```bash
-uv pip install dbt-core==1.11.7 dbt-duckdb==1.10.1
-uv run --no-sync pytest tests/test_compiled_fixture.py -q
+uv run --no-sync python .github/scripts/required-tests.py tests/test_compiled_fixture.py -q
 # To regenerate after an intentional source change:
 (cd tests/dbt_project && uv run --no-sync dbt compile --profiles-dir . --no-partial-parse)
+git status --short -- tests/dbt_project/target
 ```
 
-Review and commit only the generated SQL and manifest changes needed by the
-fixture. A toolchain upgrade needs an explicit pin change and a fixture review.
-The version assertion deliberately fails when another installed dbt version is
-used; a missing optional dependency skips locally and fails in required CI.
+Review and stage the intended changes in `tests/dbt_project/target/compiled/`
+and `manifest.json`. A compile can also rewrite graph files and volatile metadata.
+The fixture check compares the SQL and meaningful manifest fields. A toolchain
+upgrade needs an explicit pin change and a fixture review.
 
 `tests/test_action_e2e.py` executes the actual composite shell blocks with real
 Git, DuckDB compilation and the CLI. The required integrations job additionally
@@ -231,10 +224,9 @@ measurements, not cross-machine CI thresholds.
 
 ## Where to start
 
-Issues labelled [good first issue](https://github.com/PresentJay/dbt-plan/labels/good%20first%20issue)
-have a settled scope, owned files, expected results and validation commands.
-The [first-contribution guide](docs/first-contribution.md) lists a starter batch
-and explains claiming a task without duplicating another contributor's work.
+Browse [open starter issues](https://github.com/PresentJay/dbt-plan/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+and use the [first-contribution guide](docs/first-contribution.md) to check for
+overlapping PRs before starting.
 If none are available, propose a small, anonymized SQL example in an issue;
 maintainers can check existing coverage before scoping a fixture.
 

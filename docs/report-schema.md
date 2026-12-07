@@ -29,6 +29,10 @@ Each model requires `model_name`, `materialization`, `on_schema_change`,
 required fields in the schema. Exposure `owner` is a display string, not an
 object; absent owner/type/URL values are empty strings.
 
+The optional model fields `own_safety` and `own_waived` are a string and a
+boolean. Downstream impacts may include the boolean `waived` and the string
+`waiver_reason` when acknowledgements are supplied.
+
 `baseline_problem`, when present, is a string. `analysis` and its provenance
 fields are optional, so older reports without them remain valid. Known metadata
 is checked when present. Baseline `revision` and `created_at`, `adapter_type`,

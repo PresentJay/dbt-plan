@@ -30,7 +30,7 @@ inputs:
       adapter detection, with snowflake as the fallback.
     default: ''
   version:
-    description: dbt-plan version to install. Empty installs the latest release.
+    description: dbt-plan version to install. Empty installs the latest compatible release.
     default: ''
   fail-on:
     description: >-
@@ -50,7 +50,7 @@ outputs:
     description: Policy exit code -- 0 allowed, 1 destructive, 2 warning, 3 execution error (no verdict).
     value: ${{ steps.check.outputs.exit-code }}
   report:
-    description: Path to the JSON report.
+    description: Path to this invocation's JSON report.
     value: ${{ steps.check.outputs.report }}
 
 # Inputs are passed through env rather than interpolated into run:, so a value
@@ -67,7 +67,7 @@ runs:
         if [ -n "$VERSION" ]; then
           pip install --quiet "dbt-plan==$VERSION"
         else
-          pip install --quiet dbt-plan
+          pip install --quiet --upgrade dbt-plan
         fi
         dbt-plan --version
 
@@ -117,15 +117,22 @@ runs:
         if [ -n "$DIALECT" ]; then
           set -- --dialect "$DIALECT"
         fi
-        report="$RUNNER_TEMP/dbt-plan-report.json"
-        # Override only the new policy; retain legacy warning codes and acknowledgements.
+        # The wrapper owns the gate and keeps legacy warning opt-out and acknowledgements.
         # Older pinned packages ignore this environment variable (no new CLI flag).
         export DBT_PLAN_FAIL_ON=warning
-        if ! policy=$(python -c 'from dbt_plan.config import Config; print("destructive" if Config.load().warning_exit_code == 0 else "warning")'); then
+        if ! warning_code=$(python -c 'from dbt_plan.config import Config; print(Config.load().warning_exit_code)'); then
           echo "::error::Could not resolve dbt-plan warning policy"
           exit 3
         fi
-        export DBT_PLAN_FAIL_ON="$policy"
+        case "$warning_code" in
+          0) export DBT_PLAN_FAIL_ON=destructive ;;
+          1) export DBT_PLAN_WARNING_EXIT_CODE=2 ;; # Code 1 identifies active destructive findings.
+        esac
+        if ! report_dir=$(mktemp -d "$RUNNER_TEMP/dbt-plan.XXXXXXXX"); then
+          echo "::error::Could not create a directory for the dbt-plan report"
+          exit 3
+        fi
+        report="$report_dir/dbt-plan-report.json"
         code=0
         dbt-plan check --target-dir "$TARGET_DIR" "$@" --format json > "$report" || code=$?
         case "$code" in

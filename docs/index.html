@@ -256,7 +256,7 @@
     <div class="steps">
       <div class="step">
         <div><span class="step-num">1</span><span class="step-title">Install</span></div>
-        <div class="step-desc">One package, one dependency (sqlglot). Nothing else to configure.</div>
+        <div class="step-desc">Python 3.10 or later. Installing the CLI also installs SQLGlot.</div>
         <pre>python -m pip install dbt-plan</pre>
       </div>
       <div class="step">
@@ -268,11 +268,11 @@ bash examples/sample-project/run-example.sh</pre>
       </div>
       <div class="step">
         <div><span class="step-num">3</span><span class="step-title">Use it in your project</span></div>
-        <div class="step-desc"><code>dbt-plan run</code> compiles twice and therefore uses the same credentials as your normal <code>dbt compile</code>.</div>
+        <div class="step-desc">From your own dbt project's Git checkout, use the same credentials as your normal <code>dbt compile</code>. <code>dbt-plan run</code> compares uncommitted edits with <code>HEAD</code>. Use <code>dbt-plan run --against main</code> for committed branch changes.</div>
         <pre>dbt-plan run</pre>
       </div>
     </div>
-    <p class="step-desc">Already have compiled artifacts? Run <code>dbt-plan check</code> directly. It reads local files and does not connect to a warehouse. <a href="ci-integration.html">Add it to CI</a> when you're ready.</p>
+    <p class="step-desc">To compare by hand, run <code>dbt compile &amp;&amp; dbt-plan snapshot</code> on the baseline revision. Compile the current revision and run <code>dbt-plan check</code>. <a href="ci-integration.html">Add it to CI</a> when you're ready.</p>
   </section>
 
   <!-- Output Example -->
@@ -414,16 +414,16 @@ External consumer coverage: unknown. Exposures are declared consumers only.
         <div class="feature-desc">Snowflake, BigQuery, Postgres, Redshift, DuckDB, and more via --dialect.</div>
       </div>
       <div class="feature">
-        <div class="feature-title">Zero runtime deps</div>
-        <div class="feature-desc">Only sqlglot. It analyzes compiled SQL on disk, so dbt compile is the step that talks to your warehouse.</div>
+        <div class="feature-title">Local file analysis</div>
+        <div class="feature-desc">SQLGlot parses compiled SQL on disk. Use your adapter and profile when producing the compiled files.</div>
       </div>
       <div class="feature">
         <div class="feature-title">Safe by design</div>
-        <div class="feature-desc">Parse failures, SELECT *, and ambiguous columns always warn. False safe is never OK.</div>
+        <div class="feature-desc">Unresolved columns, unsupported SQL, and incomplete inputs require review.</div>
       </div>
       <div class="feature">
-        <div class="feature-title">200+ tests</div>
-        <div class="feature-desc">92% coverage. Every materialization, every edge case, every output format tested.</div>
+        <div class="feature-title">Compatibility tests</div>
+        <div class="feature-desc">CI runs on Linux and Windows, with real dbt and DuckDB integration tests on Ubuntu.</div>
       </div>
     </div>
   </section>
@@ -438,9 +438,10 @@ External consumer coverage: unknown. Exposures are declared consumers only.
         <pre>dbt-plan ci-setup</pre>
       </div>
       <div class="step">
-        <div><span class="step-num">2</span><span class="step-title">Push and done</span></div>
-        <div class="step-desc">Every PR that touches models/ will be checked. Destructive changes block merge (exit 1).</div>
+        <div><span class="step-num">2</span><span class="step-title">Commit and push</span></div>
+        <div class="step-desc">Review results in the workflow summary. Require the check in your repository's branch rules to make it a merge gate.</div>
         <pre>git add .github/workflows/dbt-plan.yml
+git commit -m "Add dbt-plan workflow"
 git push</pre>
       </div>
     </div>
@@ -455,11 +456,12 @@ git push</pre>
       </thead>
       <tbody>
         <tr><td>dbt-plan run</td><td>One command: compile baseline, compile current, check. Handles git stash automatically.</td></tr>
-        <tr><td>dbt-plan check</td><td>Analyze compiled SQL changes and warn about risks. Supports --format text/github/json, --select.</td></tr>
+        <tr><td>dbt-plan check</td><td>Analyze compiled SQL changes. Use <code>--select</code> for model scope, <code>--format</code> for the report, and <code>--fail-on</code> for the exit policy.</td></tr>
         <tr><td>dbt-plan snapshot</td><td>Save current compiled SQL + manifest as baseline for later comparison.</td></tr>
         <tr><td>dbt-plan ci-setup</td><td>Generate GitHub Actions workflow that runs dbt-plan on every PR.</td></tr>
         <tr><td>dbt-plan init</td><td>Generate .dbt-plan.yml config + add .dbt-plan/ to .gitignore.</td></tr>
         <tr><td>dbt-plan stats</td><td>Analyze project: materialization distribution, how many models' columns it can read, and which materializations it has no rule for.</td></tr>
+        <tr><td>dbt-plan agent-setup</td><td>Add dbt-plan instructions to <code>AGENTS.md</code>. Use <code>--file</code> to choose another instruction file.</td></tr>
       </tbody>
     </table>
   </section>
@@ -474,7 +476,7 @@ git push</pre>
 <span style="color:var(--text-muted)"># Skip known-safe models</span>
 ignore_models: [scratch_model, staging_temp]
 
-<span style="color:var(--text-muted)"># SQL dialect (default: snowflake)</span>
+<span style="color:var(--text-muted)"># Override the dialect inferred from the manifest</span>
 dialect: bigquery
 
 <span style="color:var(--text-muted)"># Custom compile command (for uv, poetry, etc.)</span>

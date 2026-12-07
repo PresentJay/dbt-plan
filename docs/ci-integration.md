@@ -10,10 +10,11 @@ dbt 프로젝트에서 dbt-plan을 CI에 붙이는 방법입니다.
 dbt-plan ci-setup      # .github/workflows/dbt-plan.yml 생성
 ```
 
-새 생성기는 다음 마이너 릴리스에 포함됩니다. 기존 워크플로는 패키지를 업그레이드해도
-바뀌지 않습니다. 적용할 때는 기존 파일을 백업하고 새로 생성한 파일과 비교해 자격증명과
-프로젝트별 설정을 옮기세요. `ci-setup`은 기존 파일을 덮어쓰지 않습니다.
-[체크인된 예제](../examples/ci-workflow/dbt-plan.yml)는 생성 결과와 동일하며 테스트로 확인합니다.
+`ci-setup`은 설치한 버전에서 제공하는 워크플로를 생성합니다. 대상 파일이 있으면
+코드 3을 반환하고 기존 파일을 보존합니다. 기존 구성을 옮길 때는 `--project-dir`로
+별도 디렉터리에 생성한 뒤 자격 증명과 프로젝트 설정을 옮기세요.
+이 저장소의 생성기가 만드는 구성은 [워크플로 예제](../examples/ci-workflow/dbt-plan.yml)에서
+확인할 수 있습니다.
 
 ### 의존성 설치
 
@@ -51,8 +52,9 @@ Gate 단계의 `env.FAIL_ON`을 바꾸면 정책을 선택할 수 있습니다.
 
 컴파일·snapshot·검사 실행 오류는 어느 정책에서도 통과시키지 않습니다. 구버전이 오류에
 1이나 2를 반환하더라도 JSON 보고서가 없거나 잘못됐다면 실행 오류로 처리합니다.
-`warning_exit_code: 0`은 기존처럼 경고를 허용하며, 0/1/2 외 사용자 지정 경고 코드는
-이 워크플로에서 실행 오류로 차단합니다. CLI의 기본 경고 코드는 여전히 2입니다.
+`warning_exit_code: 0`은 경고를 허용합니다. 값이 1이면 CI에서는 경고를 코드 2로
+기록해 파괴적 변경의 코드 1과 구분합니다. 0/1/2 외 사용자 지정 경고 코드는 이
+워크플로에서 실행 오류로 차단합니다. CLI를 직접 실행하면 지정한 경고 코드를 사용합니다.
 
 PR 코멘트는 기본 생성 구성에 포함되지 않습니다. 결과는 Actions의 step summary에서
 확인할 수 있으며, JSON 원본은 해당 작업의 `$RUNNER_TEMP/dbt-plan-report.json`에 있습니다.
@@ -93,22 +95,19 @@ profiles.yml이 `env_var()`로 읽는 값을 job 레벨 `env:` 블록에 선언�
 
 ### 최소 권한
 
-`dbt compile`은 **테이블을 읽지 않습니다.** 로그인 + warehouse USAGE면 컴파일됩니다.
-매크로가 introspection을 하면 그때만 read 권한이 필요합니다. 확인:
-
-```bash
-grep -rn "run_query\|get_column_values\|get_columns_in_relation\|adapter.get_relation" macros/ models/
-```
-
-0건이면 아무 grant도 없는 계정 하나로 충분합니다. 있으면 그 대상 테이블만 read를 주세요.
+`dbt compile`은 Jinja를 평가합니다. 프로젝트나 의존 패키지의 매크로가 `run_query`를
+호출하거나 테이블 정보를 조회하면 컴파일 중에도 쿼리가 실행됩니다. CI에서 사용할
+역할로 컴파일해 필요한 권한을 확인하고, 해당 쿼리에 필요한 권한만 부여하세요.
+[dbt compile의 연결과 쿼리](https://docs.getdbt.com/reference/commands/compile#why-dbt-compile-needs-a-data-platform-connection)
 
 ### `pull_request_target` 금지
 
 `dbt compile`은 **PR에 담겨온 Jinja와 매크로를 실행합니다.** 트리거를 `pull_request_target`으로
 바꾸면 그 코드가 warehouse 자격증명을 쥔 채로 돌아갑니다. `pull_request`를 유지하세요.
 
-Fork PR은 설계상 secret을 받지 못하므로 compile이 실패합니다. 생성된 워크플로의 Preflight
-스텝이 드라이버 에러 대신 그 사실을 명시적으로 알려줍니다.
+기본 워크플로의 Preflight 단계는 `SNOWFLAKE_PRIVATE_KEY`를 확인합니다.
+저장소 secret을 쓰는 구성에서는 fork PR이 이 단계에서 멈춥니다. 사용하는 프로필에 맞춰
+Preflight의 확인 항목을 설정하세요.
 
 ### 그 밖의 warehouse
 
@@ -127,8 +126,8 @@ Fork PR은 설계상 secret을 받지 못하므로 compile이 실패합니다. �
 | 2 | 검토 필요 (WARNING) | 새 생성 워크플로와 Action의 기본 정책에서는 허용; 기본 CLI에서는 실패 |
 | 3 | 실행 오류 (ERROR), 완료된 판정 없음 | 차단; `fail-on: never`도 허용하지 않음 |
 
-실행 오류 3은 다음 마이너 릴리스부터 적용합니다. 기존 0.15.x의 오류 2와
-구분해야 합니다. [종료 코드 전환 안내](exit-codes.md)를 참고하세요.
+0.16.0부터 실행 오류는 코드 3입니다. 0.15.x에서 업그레이드하는 경우
+[종료 코드 전환 안내](exit-codes.md)를 참고하세요.
 
 ## Self-hosted Runner 참고
 

@@ -19,10 +19,7 @@ The one invariant worth repeating, because everything else follows from it:
 Concretely: never return `safe` on a parse failure. Return `None` and let the caller
 escalate to review.
 
-```bash
-uv sync --extra test
-make test      # full suite
-make lint      # ruff
-```
+Follow the [development setup](CONTRIBUTING.md#development-setup), then run
+`make test` and `make lint`.
 
 Every feature needs tests before implementation.

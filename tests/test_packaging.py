@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
+import sqlglot
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
@@ -28,10 +34,7 @@ requires_sdist = pytest.mark.skipif(
 
 def _sdist_filenames() -> list[str]:
     """Paths inside the sdist, with the leading `dbt_plan-<version>/` stripped."""
-    import tarfile
-
-    sdist = sorted(DIST.glob("dbt_plan-*.tar.gz"))[-1]
-    with tarfile.open(sdist) as tf:
+    with tarfile.open(_find_sdist()) as tf:
         return [n.split("/", 1)[1] for n in tf.getnames() if "/" in n]
 
 
@@ -57,14 +60,29 @@ def _init_version() -> str:
 
 
 def _find_wheel() -> Path:
-    """Find wheel matching current project version to avoid stale artifacts."""
-    version = _pyproject_version()
+    version = str(Version(_pyproject_version()))
     wheels = sorted(DIST.glob(f"dbt_plan-{version}-*.whl"))
-    if not wheels:
-        # Fall back to any wheel if version-matched not found
-        wheels = sorted(DIST.glob("dbt_plan-*.whl"))
-    assert wheels, f"No wheel found in {DIST}. Run `uv build` first."
+    assert wheels, f"No wheel for {version} in {DIST}. Run `uv build` first."
     return wheels[-1]
+
+
+def _find_sdist() -> Path:
+    version = str(Version(_pyproject_version()))
+    sdist = DIST / f"dbt_plan-{version}.tar.gz"
+    assert sdist.is_file(), f"No sdist for {version} in {DIST}. Run `uv build` first."
+    return sdist
+
+
+def _source_names(names: Iterable[str]) -> set[str]:
+    return {
+        name
+        for name in names
+        if name.startswith(("dbt_plan/", "dbt_plan_mcp/")) and name.endswith((".py", "/py.typed"))
+    }
+
+
+def _checkout_source_names() -> set[str]:
+    return _source_names(path.relative_to(SRC.parent).as_posix() for path in SRC.parent.rglob("*"))
 
 
 def _wheel_filenames() -> list[str]:
@@ -100,7 +118,7 @@ class TestVersionConsistency:
 
 @requires_wheel
 class TestSourceInclusion:
-    """All .py source files under src/dbt_plan must appear in the wheel."""
+    """Compare the built wheel with the current package sources."""
 
     EXPECTED_MODULES = [
         "__init__.py",
@@ -113,11 +131,14 @@ class TestSourceInclusion:
         "predictor.py",
     ]
 
-    def test_all_source_modules_in_wheel(self) -> None:
-        filenames = _wheel_filenames()
-        for mod in self.EXPECTED_MODULES:
-            expected = f"dbt_plan/{mod}"
-            assert expected in filenames, f"Missing from wheel: {expected}"
+    def test_wheel_contains_current_source_files(self) -> None:
+        expected = _checkout_source_names()
+        with zipfile.ZipFile(_find_wheel()) as archive:
+            assert _source_names(archive.namelist()) == expected
+            for name in sorted(expected):
+                assert archive.read(name) == (SRC.parent / name).read_bytes(), (
+                    f"{name} differs in the wheel. Run `uv build` again."
+                )
 
     def test_source_files_on_disk(self) -> None:
         for mod in self.EXPECTED_MODULES:
@@ -186,6 +207,27 @@ class TestSdistSurface:
             "the mcp extra would install its dependencies and then import nothing"
         )
 
+    @requires_sdist
+    def test_sdist_contains_current_source_files(self) -> None:
+        sdist = _find_sdist()
+        prefix = f"{sdist.name.removesuffix('.tar.gz')}/"
+        source_prefix = f"{prefix}src/"
+        expected = _checkout_source_names()
+        with tarfile.open(sdist) as archive:
+            assert (
+                _source_names(name.removeprefix(source_prefix) for name in archive.getnames())
+                == expected
+            )
+            for name in sorted(
+                {"README.md", "pyproject.toml", *(f"src/{source}" for source in expected)}
+            ):
+                member = archive.extractfile(prefix + name)
+                assert member is not None, f"{name} is not a file in the sdist"
+                with member:
+                    assert member.read() == (ROOT / name).read_bytes(), (
+                        f"{name} differs in the sdist. Run `uv build` again."
+                    )
+
     def test_sdist_include_list_is_declared(self) -> None:
         pyproject = _read_pyproject()
         assert "[tool.hatch.build.targets.sdist]" in pyproject, (
@@ -203,8 +245,7 @@ class TestSdistSurface:
         assert leaked == [], f"Non-shipping files leaked into sdist: {leaked}"
 
     @requires_sdist
-    def test_sdist_can_still_build_the_package(self) -> None:
-        """Trimming must not break `pip install <sdist>`."""
+    def test_sdist_has_required_build_files(self) -> None:
         names = _sdist_filenames()
         for required in ("pyproject.toml", "README.md", "LICENSE"):
             assert required in names, f"sdist cannot build without {required}"
@@ -256,6 +297,19 @@ class TestPythonVersion:
             assert classifier in pyproject, f"Missing classifier: {classifier}"
 
 
+@requires_wheel
+def test_distribution_description_links_are_absolute() -> None:
+    with zipfile.ZipFile(_find_wheel()) as wheel:
+        metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/METADATA"))
+        description = wheel.read(metadata).decode("utf-8").split("\n\n", 1)[1]
+    assert description.rstrip("\n") == (ROOT / "README.md").read_text(encoding="utf-8").rstrip(
+        "\n"
+    ), "Wheel description differs from README.md. Run `uv build` again."
+    links = re.findall(r"\[[^\]\n]+\]\(([^)\s]+)\)", description)
+    relative = [link for link in links if not link.startswith("#") and not urlsplit(link).scheme]
+    assert not relative, f"README links resolve on PyPI instead of the repository: {relative}"
+
+
 # ---------------------------------------------------------------------------
 # 7. CLI entry point
 # ---------------------------------------------------------------------------
@@ -279,6 +333,34 @@ class TestCLIEntryPoint:
         from dbt_plan.cli import main
 
         assert callable(main)
+
+    @requires_wheel
+    def test_mcp_entry_point_explains_missing_extra(self, tmp_path: Path) -> None:
+        shutil.copytree(
+            Path(sqlglot.__file__).parent,
+            tmp_path / "sqlglot",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        code = """
+import sys
+from importlib.metadata import distribution
+
+sys.path[:0] = sys.argv[1:]
+entry = next(ep for ep in distribution('dbt-plan').entry_points if ep.name == 'dbt-plan-mcp')
+entry.load()()
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code, str(_find_wheel()), str(tmp_path)],
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+        assert result.returncode == 1, result.stderr
+        assert result.stdout == ""
+        assert "dbt-plan[mcp]" in result.stderr
+        assert "Traceback" not in result.stderr
 
     def test_cli_version_flag(self) -> None:
         """CLI --version outputs the current version (tests dev install, not wheel)."""

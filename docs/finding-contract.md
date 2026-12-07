@@ -119,6 +119,11 @@ replacement remains safe when the rule is safe, even with unknown columns.
 An explicit unknown/conservative evidence entry still requires review for these
 rules; input refusals remain separate facts and are never erased.
 
+When DDL behavior is unknown, a projection change stays in `columns_added`
+or `columns_removed` on the review finding. The legacy operation list also
+shows the changed columns. Canonical `ddl.add_column` and `ddl.drop_column`
+identify predicted DDL.
+
 ### Handoff to #254's CLI evidence producer
 
 The CLI's raw predictions and exit policy are unchanged by this module. The
@@ -161,7 +166,7 @@ Version 1 rule codes:
   `ddl.add_column`, `ddl.drop_column`, `ddl.build_failure`, `ddl.stale_columns`,
   `ddl.ignored_removal`, `ddl.ignored_addition`.
 - `ddl.contract_violation`, `ddl.materialization_changed`,
-  `ddl.schema_policy_changed`, `ddl.relation_changed`.
+  `ddl.schema_policy_changed`, `ddl.relation_changed`, `ddl.type_changed`.
 - `ddl.verdict` for predictions with no operations; `ddl.review_required`,
   `ddl.unknown_configuration`, `ddl.unknown_operation` for unresolved rules.
 - `cascade.broken_ref`, `cascade.build_failure`, `cascade.unit_test_failure`,

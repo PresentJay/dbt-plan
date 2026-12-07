@@ -2,7 +2,7 @@
 
 `dbt run` 전에 위험한 DDL 변경을 경고하는 정적 분석 도구.
 
-dbt 버전의 `terraform plan`. 컴파일된 SQL로 동작 — `dbt compile`은 접속이 필요하지만, 그 다음부터 dbt-plan은 파일만 읽습니다. 모든 warehouse 지원 (Snowflake, BigQuery, Redshift, Postgres 등).
+dbt 버전의 `terraform plan`입니다. dbt가 컴파일한 SQL을 비교해 위험을 알려줍니다.
 
 ## 어떻게 보이는가
 
@@ -132,14 +132,23 @@ PR에서 dbt 모델이 변경되었을 때, 컴파일된 SQL 비교로:
 
 ## 빠른 시작
 
-```bash
-pip install dbt-plan
+샘플에 포함된 컴파일 파일로 dbt 설치 없이 결과를 볼 수 있습니다.
+[샘플 실행 방법](examples/sample-project/README.md)
 
-# dbt 프로젝트 디렉토리에서:
-dbt-plan run               # 원커맨드: 컴파일 + 스냅샷 + 체크
+Git으로 관리하는 dbt 프로젝트 디렉터리에서 평소 `dbt compile`에 쓰는 환경으로 실행하세요.
+
+```bash
+python -m pip install dbt-plan
+dbt-plan run
 ```
 
-`dbt compile`을 대신 실행해주므로, 평소 `dbt compile`에 쓰던 자격증명이 그대로 필요합니다. 로컬에서 컴파일이 안 되면 CI에서 돌리세요 (아래 참고) — dbt-plan은 거기서 나온 아티팩트를 읽습니다.
+`run`은 커밋하지 않은 변경을 `HEAD`와 비교합니다. 브랜치에 커밋한 변경까지
+검사하려면 `dbt-plan run --against main`으로 `main`과 갈라진 커밋을 기준으로 삼으세요.
+두 명령은 현재 쓰는 `dbt compile`의 연결 설정과 자격 증명을 사용합니다.
+
+직접 비교하려면 기준 리비전에서 `dbt compile && dbt-plan snapshot`을 실행하세요.
+모델이나 매크로를 수정한 뒤에는 `dbt compile && dbt-plan check`로 비교합니다.
+`check`는 저장한 기준선과 현재 컴파일 파일을 읽습니다.
 
 ### 더 많은 명령
 
@@ -186,9 +195,14 @@ dbt-plan check --select model1   # 특정 모델만 체크
 
 ## 지원 환경
 
-- dbt-core 1.7+, dbt Fusion 엔진 (`2.0.0-preview.218`로 검증)
-- 모든 warehouse: Snowflake, BigQuery, Redshift, Postgres, DuckDB 등 (`--dialect`)
-- Python 3.10+
+- Python 3.10 이상이 필요합니다. CI는 Linux와 Windows에서 Python 3.10~3.14를 검사합니다.
+- 분석에는 `sqlglot>=28.0.0`이 필요합니다. 선택 설치 옵션 `dbt`는 dbt Core와
+  dbt-duckdb를 각각 1.7.0 이상으로 설치합니다. 통합 CI는 Ubuntu에서 Core 1.11.7과
+  dbt-duckdb 1.10.1을 사용합니다.
+- Fusion `2.0.0-preview.218`로 Snowflake 예제 모델 세 개를 컴파일한 기록이 있습니다.
+  [검증 결과](docs/use-cases.md#2-a-pull-request-from-a-fork-on-fusion)
+- Snowflake, BigQuery, Redshift, Postgres, DuckDB 등의 SQL 방언은 매니페스트에서
+  선택합니다. 방언별 범위는 [분석 한계](docs/analysis-limits.md)를 참고하세요.
 - CTE, UNION ALL, QUALIFY, 윈도우 함수, VARIANT 접근
 
 ## 기여하기

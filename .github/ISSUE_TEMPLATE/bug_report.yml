@@ -76,12 +76,11 @@ body:
     attributes:
       label: What you expected, and what happened
       description: >
-        Include the `dbt-plan` output and its exit code if you have them.
-        Completed-verdict codes: 0 safe, 1 destructive, 2 review required. Exit 3
-        means dbt-plan could not complete (compilation, restore or an internal
-        error) and does not produce a reliable verdict — see the exit-code
-        contract (docs/exit-codes.md), which starts at 0.16.0. Releases before
-        0.16.0 did not distinguish every error this way.
+        Include the `dbt-plan` report, exit code, and any `fail_on` or
+        `warning_exit_code` setting. The exit code reflects the selected policy,
+        so a report can show a warning or destructive change at exit 0. Since
+        0.16.0, exit 3 means the command could not complete. Include stderr for
+        execution errors. See docs/exit-codes.md for the contract.
       placeholder: |
         Expected: DESTRUCTIVE, because revenue is dropped
         Got:      dbt-plan -- no model changes detected  (exit 0)

@@ -95,13 +95,13 @@ argument list. Run this from an editable install — `uv sync --extra test` or
 `pip install -e ".[test]"` — so `sys.executable` points at an environment where
 `dbt_plan` is importable.
 
-Verified output, measured from an editable install at `805a3fd` on SQLGlot
-30.17.0, identical whether run from the repository root or an unrelated
-temporary directory (the fixture paths above are absolute):
+Verified at `b3dca00` with SQLGlot 30.17.0, both from the repository root and from
+an unrelated directory. The sample uses a legacy snapshot. The layout diagnostic
+appears on stderr alongside the completed JSON report on stdout.
 
 ```text
 exit code: 1
-stderr: ''
+stderr: 'Baseline snapshot layout: legacy/unversioned (not verified).\n'
 summary: {'total': 4, 'safe': 3, 'warning': 0, 'destructive': 1, 'cascade_risks': 1}
 ```
 
