@@ -137,8 +137,12 @@ def drop_stale_compiled_sql(
 
     A staged file counts as stale only when the manifest declares the same
     model (same compiled file stem) under a different top-level directory --
-    the model moved model-paths between revisions. Returns the dropped paths,
-    relative to the compiled root, or None when any file outside the
+    the model moved model-paths between revisions -- and the same model also
+    has a valid current compiled copy staged under that declared directory.
+    That copy is what proves the leftover is a duplicate from another
+    revision and not the model's only compiled SQL: without it, dropping the
+    file would publish a baseline missing the model. Returns the dropped
+    paths, relative to the compiled root, or None when any file outside the
     snapshot's own layout cannot be explained that way. Genuinely misplaced
     SQL stays an error; nothing is dropped unless every stray file is stale.
     """
@@ -176,15 +180,20 @@ def drop_stale_compiled_sql(
                 return None
     allowed = dirs | non_model_dirs
     misplaced: list[Path] = []
+    current_copies: dict[str, set[str]] = {}
     for sql in root.rglob(SQL_FILE_GLOB):
         parts = sql.relative_to(root).parts
         if len(parts) < 2 or parts[0] not in allowed:
             misplaced.append(sql)
+        else:
+            current_copies.setdefault(sql.stem, set()).add(parts[0])
     if not misplaced:
         return None
     for sql in misplaced:
         stem = sql.stem
         if stem not in declared_root or declared_root[stem] == sql.relative_to(root).parts[0]:
+            return None
+        if declared_root[stem] not in current_copies.get(stem, ()):
             return None
     dropped: list[str] = []
     for sql in misplaced:

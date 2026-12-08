@@ -377,6 +377,55 @@ def test_snapshot_keeps_unexplained_misplaced_sql_an_error(tmp_path):
     assert not (tmp_path / ".dbt-plan/base").exists()
 
 
+def test_snapshot_keeps_misplaced_sql_without_a_valid_current_copy(tmp_path, capsys):
+    """#409 review: don't drop a stray file on the manifest alone.
+
+    Start with `models/orders.sql` and `models/catalog.sql` in the compiled
+    target, then move just the compiled `orders.sql` one level outside
+    `models/`, with no valid copy left under `models/`. The snapshot has to
+    refuse (exit 3) and leave the baseline alone: that moved file might be
+    the model's only compiled SQL, not a leftover from another revision.
+    Once a valid copy is back under `models/`, the same stray file really is
+    a leftover and the snapshot can drop it.
+    """
+    manifest = _minimal_manifest(
+        {
+            "orders": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+            "catalog": {"materialized": "table"},
+        }
+    )
+    manifest["nodes"]["model.my_project.orders"]["original_file_path"] = "models/orders.sql"
+    manifest["nodes"]["model.my_project.catalog"]["original_file_path"] = "models/catalog.sql"
+    _setup_target(
+        tmp_path,
+        {"orders": "select 1 as id, 2 as amount", "catalog": "select 1 as id"},
+        manifest,
+    )
+    _do_snapshot(_snapshot_args(tmp_path))
+    capsys.readouterr()
+    before = baseline_bytes(tmp_path)
+
+    compiled = tmp_path / "target/compiled/my_project"
+    (compiled / "models/orders.sql").rename(compiled / "orders.sql")
+    result = _dbt_plan(["snapshot", "--project-dir", str(tmp_path)])
+    assert result.returncode == 3, result.stderr
+    assert "misplaced SQL" in result.stderr
+    assert "Snapshot saved" not in result.stderr
+    assert baseline_bytes(tmp_path) == before
+
+    # A valid current copy under the manifest-declared path is the evidence
+    # the stray file is a leftover: the snapshot may drop it now.
+    (compiled / "models/orders.sql").write_text("select 1 as id, 2 as amount")
+    result = _dbt_plan(["snapshot", "--project-dir", str(tmp_path)])
+    assert result.returncode == 0, result.stderr
+    assert "stale compiled SQL" in result.stderr
+    assert "orders.sql" in result.stderr
+    base = tmp_path / ".dbt-plan/base/compiled"
+    assert (base / "models/orders.sql").read_text() == "select 1 as id, 2 as amount"
+    assert (base / "models/catalog.sql").exists()
+    assert not (base / "orders.sql").exists()
+
+
 @pytest.mark.parametrize("resource", ["snapshot", "python"])
 def test_versioned_manifest_only_snapshot(project, capsys, resource):
     shutil.rmtree(project / "target/compiled")
