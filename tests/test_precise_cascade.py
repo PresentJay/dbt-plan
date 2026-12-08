@@ -137,6 +137,17 @@ class TestTheReaderOnlyAnswersWhenItHasTheSchema:
     def test_it_refuses_when_the_downstream_sql_is_not_on_disk(self, tmp_path):
         assert self._reader(tmp_path, ["stg_orders"])("no_such_model", "stg_orders") is None
 
+    def test_it_refuses_when_the_schema_cannot_be_normalized(self, tmp_path, monkeypatch):
+        from sqlglot import MappingSchema
+        from sqlglot.errors import SchemaError
+
+        def reject_schema(*args, **kwargs):
+            raise SchemaError("invalid relation in baseline schema")
+
+        monkeypatch.setattr(MappingSchema, "__init__", reject_schema)
+        reader = self._reader(tmp_path, ["stg_orders"])
+        assert reader("fct_orders", "stg_orders") is None
+
 
 class TestThroughTheCascade:
     def _cascade(self, *, reads):
@@ -351,3 +362,36 @@ class TestOneParsePerDownstreamModel:
         for i in range(50):
             read("fct", f"m_{i}")
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "snowflake"])
+def test_reference_reader_normalizes_schema_once_per_check(tmp_path, monkeypatch, dialect):
+    from sqlglot import MappingSchema
+
+    from dbt_plan.cli import _make_reference_reader
+
+    order_ids = tmp_path / "order_ids.sql"
+    order_ids.write_text("SELECT order_id FROM stg_orders", encoding="utf-8")
+    customer_ids = tmp_path / "customer_ids.sql"
+    customer_ids.write_text("SELECT customer_id FROM stg_orders", encoding="utf-8")
+    paths = {"order_ids": order_ids, "customer_ids": customer_ids}
+    nodes = {"stg_orders": None}
+    original_init = MappingSchema.__init__
+    normalizations = 0
+
+    def count_normalization(schema, *args, **kwargs):
+        nonlocal normalizations
+        normalizations += 1
+        original_init(schema, *args, **kwargs)
+
+    monkeypatch.setattr(MappingSchema, "__init__", count_normalization)
+    columns = {"stg_orders": ["order_id", "customer_id"]}
+    read = _make_reference_reader(paths, nodes, columns.get, dialect)
+    assert read("order_ids", "stg_orders") == ["order_id"]
+    assert read("customer_ids", "stg_orders") == ["customer_id"]
+    assert normalizations == 1
+
+    next_columns = {"stg_orders": ["order_id"]}
+    next_read = _make_reference_reader(paths, nodes, next_columns.get, dialect)
+    assert next_read("customer_ids", "stg_orders") is None
+    assert normalizations == 2

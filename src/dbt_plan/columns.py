@@ -528,7 +528,7 @@ def _nearest_source(scope, alias):
 
 def columns_read_by_relation(
     sql: str,
-    schema: dict[str, dict[str, str]],
+    schema: dict[str, dict[str, str]] | sqlglot.MappingSchema,
     *,
     dialect: str = "snowflake",
 ) -> dict[str, list[str]] | None:

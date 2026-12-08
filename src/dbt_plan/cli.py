@@ -1133,12 +1133,16 @@ def _make_reference_reader(
     the schema and into the question. Matching on the model name alone answered
     "does not read it" for a model that read nothing else.
 
-    Both the schema and each answer are built once and cached, because a change
-    touching many models asks about the same downstream SQL repeatedly.
+    SQLGlot normalizes the entire schema when given a dict. Reuse one normalized
+    schema across downstream models and cache each model's resolved reads.
     """
+    from functools import cache
+
+    from sqlglot import MappingSchema
+    from sqlglot.errors import SqlglotError
+
     from dbt_plan.columns import columns_read_by_relation
 
-    schema: dict[str, dict[str, str]] = {}
     # One parse per downstream model, cached, answering for every relation it names.
     parsed: dict[str, dict[str, list[str]] | None] = {}
 
@@ -1147,18 +1151,23 @@ def _make_reference_reader(
         if key in names_for:
             names_for[key].add(relation.rsplit(".", 1)[-1].lower())
 
-    def build_schema() -> dict[str, dict[str, str]]:
-        if schema:
-            return schema
+    @cache
+    def build_schema() -> tuple[MappingSchema | None, set[str]]:
+        schema: dict[str, dict[str, str]] = {}
         for name in node_index:
             columns = model_columns(name) if model_columns else table_columns(name.lower())
             if columns:
                 # sqlglot only needs the names; the types are never compared here.
                 for known_as in names_for.get(name, {name}):
                     schema[known_as] = dict.fromkeys(columns, "UNKNOWN")
-        return schema
+        # Keep the lookup names before dialect-specific identifier normalization.
+        known_relations = set(schema)
+        try:
+            return MappingSchema(schema, dialect=dialect), known_relations
+        except (SqlglotError, ValueError, KeyError, RecursionError):
+            return None, set()
 
-    def reads_of(downstream: str) -> dict[str, list[str]] | None:
+    def reads_of(downstream: str, schema: MappingSchema) -> dict[str, list[str]] | None:
         if downstream in parsed:
             return parsed[downstream]
         path = compiled_sql_index.get(downstream)
@@ -1166,7 +1175,7 @@ def _make_reference_reader(
         if path is not None:
             try:
                 answer = columns_read_by_relation(
-                    path.read_text(encoding="utf-8"), build_schema(), dialect=dialect
+                    path.read_text(encoding="utf-8"), schema, dialect=dialect
                 )
             except (OSError, UnicodeDecodeError):
                 answer = None
@@ -1177,9 +1186,10 @@ def _make_reference_reader(
         # Only answer when the changed model's columns are in the schema: without
         # them a bare column could be attributed elsewhere, and `[]` would read as
         # "does not use it" -- a false all-clear rather than a false warning.
-        if changed.lower() not in build_schema():
+        schema, known_relations = build_schema()
+        if schema is None or changed.lower() not in known_relations:
             return None
-        by_relation = reads_of(downstream)
+        by_relation = reads_of(downstream, schema)
         if by_relation is None:
             return None
         return sorted(
