@@ -1400,6 +1400,22 @@ def _expand_selection(
     return selected, unsupported
 
 
+def _validate_max_cascade_lines(value: int | None) -> bool:
+    """Reject a negative --max-cascade-lines value before any work happens.
+
+    A negative cap is not a setting, so it exits 3 with a clear error. `run`
+    validates up front, before invoking the compiler or writing the baseline,
+    so an invalid flag cannot replace a saved snapshot.
+    """
+    if value is not None and value < 0:
+        print(
+            "Error: --max-cascade-lines must be 0 or greater (0 means no limit).",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 def _do_check(args: argparse.Namespace) -> int:
     """Analyze compiled SQL changes and warn about DDL risks.
 
@@ -1456,13 +1472,9 @@ def _do_check(args: argparse.Namespace) -> int:
     cli_dialect = getattr(args, "dialect", None)
     if (ack_flag := getattr(args, "acknowledge", None)) is not None:
         config.acknowledge_models = [m.strip() for m in ack_flag.split(",") if m.strip()]
+    if not _validate_max_cascade_lines(getattr(args, "max_cascade_lines", None)):
+        return ERROR_EXIT_CODE
     if (mcl := getattr(args, "max_cascade_lines", None)) is not None:
-        if mcl < 0:
-            print(
-                "Error: --max-cascade-lines must be 0 or greater (0 means no limit).",
-                file=sys.stderr,
-            )
-            return ERROR_EXIT_CODE
         config.max_cascade_lines = mcl
 
     def _log(msg: str) -> None:
@@ -2892,6 +2904,12 @@ def _do_run(args: argparse.Namespace) -> int:
         if unsupported:
             _report_unsupported_selection(unsupported)
             return ERROR_EXIT_CODE
+
+    # Validate the flag before running subprocesses or replacing the baseline:
+    # a negative cap is rejected here, not after the compiler has run and the
+    # saved snapshot has been replaced (see #411 review).
+    if not _validate_max_cascade_lines(max_cascade_lines):
+        return ERROR_EXIT_CODE
 
     # Resolve compile command: CLI flag > config (env + file)
     config = Config.load(project_dir, fail_on=getattr(args, "fail_on", None))

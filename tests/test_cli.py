@@ -1674,6 +1674,51 @@ class TestRun:
         assert check.call_args.args[0].target_dir == "build"
         assert check.call_args.args[0].acknowledge == "model_a,model_b"
 
+    def test_run_negative_max_cascade_lines_leaves_snapshot_intact(self, tmp_path, capsys):
+        """run rejects a negative --max-cascade-lines before compiling or snapshotting.
+
+        Regression test for the #411 review: the flag used to be validated only
+        inside _do_check, so `run` compiled twice and replaced the saved
+        baseline snapshot before returning exit 3.
+        """
+        import argparse
+
+        from dbt_plan.cli import _do_run
+
+        project = _make_cascade_project(tmp_path)
+        baseline_dir = project / ".dbt-plan" / "base"
+        before = {
+            path: path.read_bytes() for path in sorted(baseline_dir.rglob("*")) if path.is_file()
+        }
+        assert before, "expected a saved baseline snapshot"
+
+        args = argparse.Namespace(
+            project_dir=str(project),
+            target_dir="target",
+            format="json",
+            no_color=True,
+            verbose=False,
+            dialect=None,
+            select=None,
+            acknowledge=None,
+            max_cascade_lines=-1,
+            against=None,
+            compile_command="dbt compile",
+        )
+        with (
+            patch("subprocess.run", side_effect=AssertionError("compiler must not run")),
+            patch("dbt_plan.cli._do_snapshot") as snapshot,
+            patch("dbt_plan.cli._do_check") as check,
+        ):
+            assert _do_run(args) == 3
+        assert "max-cascade-lines" in capsys.readouterr().err
+        snapshot.assert_not_called()
+        check.assert_not_called()
+        after = {
+            path: path.read_bytes() for path in sorted(baseline_dir.rglob("*")) if path.is_file()
+        }
+        assert after == before
+
     def test_run_missing_dbt_returns_3(self, tmp_path, capsys, monkeypatch):
         """run returns 3 when dbt is not available."""
         import argparse
