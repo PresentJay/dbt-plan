@@ -495,3 +495,90 @@ def test_compiled_evidence_paths_are_portable_and_bounded(tmp_path):
     )
     assert _compiled_evidence_path(tmp_path / "external-base/compiled/orders.sql", project) is None
     assert _compiled_evidence_path(None, project) is None
+
+
+@pytest.mark.parametrize("model_name", ["daily orders", "daily_orders"])
+def test_cli_to_mcp_validation_accepts_legacy_spaced_and_normal_resource_ids(
+    tmp_path, capsys, model_name
+):
+    server = pytest.importorskip("dbt_plan_mcp.server", reason="requires mcp extra")
+    data = {
+        "metadata": {"project_name": "shop"},
+        "nodes": {
+            f"model.shop.{model_name}": {
+                "name": model_name,
+                "resource_type": "model",
+                "path": f"models/{model_name}.sql",
+                "original_file_path": f"models/{model_name}.sql",
+                "config": {"materialized": "incremental", "enabled": True},
+                "unrendered_config": {"on_schema_change": "sync_all_columns"},
+            }
+        },
+        "child_map": {f"model.shop.{model_name}": []},
+    }
+    project = _make_project(
+        tmp_path,
+        models_sql={model_name: "select 1 as id"},
+        base_sql={model_name: "select 1 as id, 2 as book_id"},
+        manifest=data,
+        base_manifest=data,
+    )
+    exit_code = _do_check(_make_check_args(project, fmt="json"))
+    assert exit_code == 1
+    raw = json.loads(capsys.readouterr().out)
+    validated = validate_report(raw)
+    assert report_severity(validated) == "destructive"
+    assert validated["findings"][0]["source"]["unique_id"] == f"model.shop.{model_name}"
+    assert validated["causal_graph"]["nodes"][0]["resource"]["unique_id"] == (
+        f"model.shop.{model_name}"
+    )
+    out = server.plan(str(project))
+    assert out["verdict"] == "destructive"
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "model.shop",
+        "model.shop.",
+        "model..daily orders",
+        "model .shop.daily orders",
+        "model.sh op.daily orders",
+        "model.shop. daily orders",
+        "model.shop.daily orders ",
+        "model.shop.   ",
+        "model.shop.daily\torders",
+        "model.shop.daily\norders",
+        "model.shop.daily/orders",
+    ],
+)
+def test_mcp_report_validation_rejects_malformed_or_control_char_resource_ids(
+    tmp_path, capsys, bad_id
+):
+    data = {
+        "metadata": {"project_name": "shop"},
+        "nodes": {
+            "model.shop.daily orders": {
+                "name": "daily orders",
+                "resource_type": "model",
+                "path": "models/daily orders.sql",
+                "original_file_path": "models/daily orders.sql",
+                "config": {"materialized": "incremental", "enabled": True},
+                "unrendered_config": {"on_schema_change": "sync_all_columns"},
+            }
+        },
+        "child_map": {"model.shop.daily orders": []},
+    }
+    project = _make_project(
+        tmp_path,
+        models_sql={"daily orders": "select 1 as id"},
+        base_sql={"daily orders": "select 1 as id, 2 as book_id"},
+        manifest=data,
+        base_manifest=data,
+    )
+    _do_check(_make_check_args(project, fmt="json"))
+    raw = json.loads(capsys.readouterr().out)
+    raw["findings"][0]["source"]["unique_id"] = bad_id
+    raw["findings"][0]["source"]["candidates"] = [bad_id]
+    with pytest.raises(ReportValidationError, match="invalid qualified resource ID"):
+        validate_report(raw)
