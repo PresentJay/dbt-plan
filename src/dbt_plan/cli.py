@@ -2913,7 +2913,18 @@ def _do_run(args: argparse.Namespace) -> int:
         )
     except FileNotFoundError:
         result = None
-    if result is None or result.returncode != 0:
+    if result is not None and result.returncode != 0:
+        print(
+            f"Error: '{compile_argv[0]} --version' exited with status {result.returncode}.",
+            file=sys.stderr,
+        )
+        for output in (result.stdout, result.stderr):
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            if isinstance(output, str) and output.strip():
+                print(output.strip(), file=sys.stderr)
+        return ERROR_EXIT_CODE
+    if result is None:
         print(
             f"Error: '{compile_argv[0]}' not found.\n"
             f"  Compile command: {compile_command}\n"
