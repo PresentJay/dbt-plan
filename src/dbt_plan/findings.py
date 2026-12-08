@@ -384,7 +384,12 @@ def findings_from_predictions(
             Evidence("input", "unknown", refusal.reason_code),
             False,
         )
-    return tuple(sorted(facts, key=lambda fact: json.dumps(fact.to_dict(), sort_keys=True)))
+    return tuple(
+        sorted(
+            facts,
+            key=lambda fact: json.dumps({**asdict(fact), "columns": fact.columns}, sort_keys=True),
+        )
+    )
 
 
 def findings_from_result(

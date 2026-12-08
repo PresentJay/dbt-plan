@@ -997,7 +997,7 @@ def _attach_causal_explanations(result: CheckResult, manifest: dict, base_manife
         base_manifest=base_manifest,
         ambiguous_resources=result.ambiguous_resources,
     )
-    result.causal_graph = explained.to_dict()["graph"]
+    result.causal_graph = explained.graph_dict()
 
 
 def _exit_code_for(result: CheckResult, warning_exit_code: int, fail_on: str | None = None) -> int:
