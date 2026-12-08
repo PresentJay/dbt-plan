@@ -29,11 +29,33 @@ from typing import Any
 
 import anyio
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ToolAnnotations
 
 from dbt_plan_mcp.report_validation import ReportValidationError, report_severity, validate_report
 
-server = MCPServer(
+
+class _DbtPlanMCPServer(MCPServer):
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        context: Context[Any, Any] | None = None,
+    ) -> Any:
+        result = await super().call_tool(name, arguments, context)
+        if (
+            isinstance(result, CallToolResult)
+            and not result.is_error
+            and isinstance(result.structured_content, dict)
+            and (
+                (name == "plan" and result.structured_content.get("verdict") == "error")
+                or (name == "snapshot" and result.structured_content.get("ok") is False)
+            )
+        ):
+            return result.model_copy(update={"is_error": True})
+        return result
+
+
+server = _DbtPlanMCPServer(
     name="dbt-plan",
     instructions=(
         "Reviews dbt schema changes from compiled artifacts. Use `snapshot` on "
