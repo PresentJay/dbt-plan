@@ -113,6 +113,16 @@ class TestFindCompiledDir:
         found = _find_compiled_dir(target)
         assert found.model_dirs == ("transformations", "extras")
 
+    def test_override_takes_precedence_over_the_default_manifest(self, tmp_path):
+        target = _project(tmp_path, ("custom models",))
+        override = (target / "manifest.json").rename(tmp_path / "relocated input.json")
+        _project(tmp_path, ("custom models",), project="dependency")
+
+        assert _find_compiled_dir(target, manifest_path=override) == (
+            target / "compiled" / "p",
+            ("custom models",),
+        )
+
     def test_the_flat_layout_still_works_when_renamed(self, tmp_path):
         target = _project(tmp_path, ("transformations",))
         # Move the project subdirectory's contents up a level.
