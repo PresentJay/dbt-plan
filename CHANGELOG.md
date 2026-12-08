@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Attribute a column read inside a correlated subquery to the physical table in
+  the enclosing scope, so a healthy child is no longer reported as a broken
+  reference when a sibling reads the dropped column. (#335)
 - Report SQL and manifest changes that could previously pass unnoticed, including
   ambiguous DuckDB output names, changes to enforced contracts and snapshots,
   and broken downstream reads and unit tests. (#326, #328, #331, #333, #336)
