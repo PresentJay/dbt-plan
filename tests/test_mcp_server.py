@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from dbt_plan import __version__
+
 mcp_server = pytest.importorskip(
     "dbt_plan_mcp.server", reason="needs the optional mcp extra: uv sync --extra mcp"
 )
@@ -100,6 +102,48 @@ def test_stdio_describes_baseline_writes_and_preserves_selector_presence(tmp_pat
                 assert "models" not in empty.structured_content
 
     anyio.run(inspect_tools)
+
+
+@pytest.mark.parametrize(
+    "appended",
+    [["dbt-plan"], ["--index-url", "https://pypi.org", f"dbt-plan@{__version__}"]],
+    ids=["inspector", "vscode"],
+)
+def test_console_script_serves_when_a_registry_client_appends_the_package(appended):
+    """server.json runs `uvx --from 'dbt-plan[mcp]==X' dbt-plan-mcp`.
+
+    Registry clients append the package after those runtime arguments, and uvx
+    passes it to `dbt-plan-mcp`: MCP Inspector appends `dbt-plan`, VS Code its
+    index URL and `dbt-plan@X`. Rejecting unknown arguments would make every
+    registry install exit at startup.
+    """
+    import anyio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    entry_point = (
+        "import sys; from importlib.metadata import distribution; "
+        "ep = next(e for e in distribution('dbt-plan').entry_points if e.name == 'dbt-plan-mcp'); "
+        "sys.exit(ep.load()())"
+    )
+
+    async def list_tools():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-c", entry_point, *appended],
+            env={
+                key: value for key, value in os.environ.items() if not key.startswith("DBT_PLAN_")
+            },
+        )
+        with anyio.fail_after(30):
+            async with (
+                stdio_client(params) as (read, write),
+                ClientSession(read, write) as client,
+            ):
+                await client.initialize()
+                return {tool.name for tool in (await client.list_tools()).tools}
+
+    assert anyio.run(list_tools) == {"plan", "snapshot"}
 
 
 class TestVerdicts:
