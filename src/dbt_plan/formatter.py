@@ -121,7 +121,7 @@ class CheckResult:
     baseline_problem: str | None = None
     # Cascade impacts printed per model in text/github output; 0 means all.
     # The default is the historical cap. JSON always carries every impact.
-    max_cascade_lines: int = _MAX_IMPACT_LINES
+    max_cascade_lines: int = field(default=_MAX_IMPACT_LINES, kw_only=True)
 
     analysis: dict = field(default_factory=dict)
     # Names resolving to more than one manifest resource cannot authorize a waiver.

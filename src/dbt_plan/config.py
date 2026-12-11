@@ -57,7 +57,7 @@ class Config:
     warning_exit_code: int = 2
     # Cascade impacts printed per model in text/github output. 0 means no
     # limit -- print every impact. JSON always carries all of them.
-    max_cascade_lines: int = 10
+    max_cascade_lines: int = field(default=10, kw_only=True)
     fail_on: str | None = None
     format: str = "text"
     no_color: bool = False

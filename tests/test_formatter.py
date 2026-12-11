@@ -6,6 +6,12 @@ from dbt_plan.formatter import CheckResult, format_github, format_json, format_t
 from dbt_plan.predictor import DDLOperation, DDLPrediction, DownstreamImpact, Safety
 
 
+def test_check_result_preserves_positional_analysis():
+    analysis = {"dialect": "duckdb"}
+    result = CheckResult([], {}, [], [], [], [], [], None, analysis)
+    assert result.analysis == analysis
+
+
 def test_github_ignore_names_render_literally():
     result = CheckResult(ignored_models=["_archive_"], unmatched_ignore_models=["`missed``"])
     github = format_github(result)

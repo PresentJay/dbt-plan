@@ -17,6 +17,10 @@ class TestConfigDefaults:
         assert config.verbose is False
         assert config.dialect == "snowflake"
 
+    def test_constructor_preserves_positional_policy_options(self):
+        config = Config([], [], 2, "destructive", "json")
+        assert (config.fail_on, config.format) == ("destructive", "json")
+
 
 class TestConfigFile:
     def test_load_ignore_models(self, tmp_path):
