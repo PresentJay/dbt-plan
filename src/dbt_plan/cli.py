@@ -1350,9 +1350,22 @@ def _expand_selection(
     base_node_ids: dict | None = None,
 ) -> tuple[set[str], list[str]]:
     """Resolve each term and optional graph operators to compiled file names."""
-    import re
+    import unicodedata
 
     from dbt_plan.manifest import model_key, reachable_nodes
+
+    def is_selector_term(raw: str) -> bool:
+        body = raw
+        if body.startswith("+"):
+            body = body[1:]
+        if body.endswith("+"):
+            body = body[:-1]
+        if not body or unicodedata.category(body[0]).startswith("M"):
+            return False
+        return all(
+            ch.isalnum() or ch in ("_", "-") or unicodedata.category(ch).startswith("M")
+            for ch in body
+        )
 
     def aliases(nodes: dict) -> dict[str, set[str]]:
         by_name: dict[str, set[str]] = {}
@@ -1386,7 +1399,7 @@ def _expand_selection(
     selected: set[str] = set()
     unsupported: list[str] = []
     for raw in terms:
-        if not re.fullmatch(r"\+?[\w-]+\+?", raw):
+        if not is_selector_term(raw):
             unsupported.append(raw or "<empty>")
             continue
         name = raw.strip("+")
