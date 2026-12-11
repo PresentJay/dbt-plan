@@ -178,7 +178,7 @@ class TestCRLFAndBOMNormalization:
 class TestSymlinkSkipping:
     """Symlinked SQL files should be skipped to prevent reading outside the project."""
 
-    def test_symlink_sql_file_skipped(self, tmp_path):
+    def test_symlink_sql_file_skipped(self, tmp_path, make_symlink):
         base = tmp_path / "base"
         base.mkdir()
         (base / "real.sql").write_text("SELECT a FROM t")
@@ -190,7 +190,7 @@ class TestSymlinkSkipping:
         # Create a symlink to an external file
         external = tmp_path / "external.txt"
         external.write_text("not sql")
-        (current / "sneaky.sql").symlink_to(external)
+        make_symlink(current / "sneaky.sql", external)
 
         result = diff_compiled_dirs(base, current)
         # sneaky.sql should be skipped, only real.sql should appear
