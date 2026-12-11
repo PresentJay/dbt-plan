@@ -101,10 +101,11 @@ selects the dbt-plan distribution. It leaves that resolved dependency set, the
 Python patch level, and the runner image unpinned, so it is not a fully
 reproducible environment.
 
-A project lockfile only constrains this install when the workflow installs
-through it, for example by running `uv sync --locked` itself before the action.
-The action's own step is a plain `pip install`, so a lockfile that the job never
-uses does not change what the wrapper installs.
+Running `uv sync --locked` constrains the packages in that setup step. The
+composite Action runs its own `pip install` afterward. On `main` with an empty
+`version`, `pip install --quiet --upgrade dbt-plan` can change the installed
+package and its dependencies after the locked setup. To run the check from the
+locked environment, include dbt-plan in the lockfile and invoke the CLI directly.
 
 ## Empty, explicit, and unchanged
 
