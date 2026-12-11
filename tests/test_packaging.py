@@ -601,3 +601,52 @@ class TestMcpRegistryManifest:
         assert package["registryType"] == "pypi"
         assert package["identifier"] == "dbt-plan"
         assert package["transport"]["type"] == "stdio"
+
+    def test_registry_launch_starts_the_mcp_server(self) -> None:
+        """A registry import must start `dbt-plan-mcp`, not the analysis CLI.
+
+        Registry clients run a PyPI package as `uvx <runtimeArguments> <package>`:
+        MCP Inspector appends `dbt-plan`, VS Code `dbt-plan@<version>`. Without
+        runtime arguments that is `uvx dbt-plan`, and the analysis CLI prints its
+        help and exits 0 without answering `initialize`. The server is the
+        `dbt-plan-mcp` script from the `mcp` extra, so the runtime arguments give
+        uvx both, pinned to this release. uvx passes the appended package on to
+        `dbt-plan-mcp`, which tests/test_mcp_server.py shows it ignores.
+        """
+        import json
+
+        from packaging.requirements import Requirement
+
+        manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        package = manifest["packages"][0]
+        argv: list[str] = []
+        for argument in package.get("runtimeArguments", []):
+            if argument["type"] == "named":
+                argv.append(argument["name"])
+            argv.append(argument["value"])
+        argv.append(package["identifier"])
+        launch = " ".join(["uvx", *argv])
+
+        # uvx reads its own options up to the first positional, which names the command.
+        source = command = None
+        tokens = iter(argv)
+        for token in tokens:
+            if token == "--from":
+                source = next(tokens)
+            else:
+                command = token
+                break
+
+        assert command == "dbt-plan-mcp", f"registry clients would run: {launch}"
+        assert source is not None, f"registry clients would run: {launch}"
+        requirement = Requirement(source)
+        assert requirement.name == "dbt-plan"
+        assert requirement.extras == {"mcp"}
+        assert str(requirement.specifier) == f"=={_pyproject_version()}", (
+            "bump the --from pin in server.json together with the release version"
+        )
+        assert package["runtimeHint"] == "uvx"
+
+        pyproject = _read_pyproject()
+        assert 'dbt-plan-mcp = "dbt_plan_mcp:main"' in pyproject
+        assert re.search(r"^mcp = \[", pyproject, re.MULTILINE)

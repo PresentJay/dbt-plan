@@ -13,6 +13,13 @@ from dbt_plan import __version__
 
 
 def main() -> None:
+    """Serve over stdio. Command-line arguments are ignored on purpose.
+
+    The registry entry in server.json runs `uvx --from 'dbt-plan[mcp]==X'
+    dbt-plan-mcp`, and clients append the package reference (`dbt-plan` or
+    `dbt-plan@X`), which uvx passes here. Rejecting it would stop every registry
+    install at startup.
+    """
     try:
         from dbt_plan_mcp.server import main as serve
     except ModuleNotFoundError as exc:

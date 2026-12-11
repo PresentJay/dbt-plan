@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the request is cancelled. (#362, #366, #367, #372)
 - Link package descriptions to the repository docs and show how to install the
   MCP extra when `dbt-plan-mcp` needs it. (#387)
+- Start the MCP server from the MCP Registry entry. Clients imported it as
+  `uvx dbt-plan`, which ran the analysis CLI and exited; the entry now runs
+  `dbt-plan-mcp` with the `mcp` extra. (#386)
 
 ### Changed
 

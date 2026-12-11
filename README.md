@@ -216,6 +216,13 @@ pip install 'dbt-plan[mcp]'
 dbt-plan-mcp                # stdio MCP server exposing `plan` and `snapshot`
 ```
 
+To run it without installing, use `uvx --from 'dbt-plan[mcp]' dbt-plan-mcp`. The
+[MCP Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PresentJay%2Fdbt-plan/versions/latest)
+passes the same arguments to `uvx`, pinned to the release. A client that ignores them
+starts `uvx dbt-plan` instead: the analysis CLI prints its help and exits without
+answering MCP. Configure such a client by hand with `"command": "uvx"` and
+`"args": ["--from", "dbt-plan[mcp]", "dbt-plan-mcp"]`.
+
 `plan` returns the verdict, the per-model operations, and — separately — a `refusals`
 list naming everything dbt-plan declined to judge. That separation is the point: a person
 reading "safe" may still glance at the diff, an agent reading it proceeds, so a
