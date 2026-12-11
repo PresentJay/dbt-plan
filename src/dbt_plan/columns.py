@@ -230,9 +230,9 @@ def _resolve_star_source(
                 )
             else:
                 identifier = alias.this if alias else candidate.this
-                matches_source = _identifier_key(
-                    expr.args["table"], dialect
-                ) == _identifier_key(identifier, dialect)
+                matches_source = _identifier_key(expr.args["table"], dialect) == _identifier_key(
+                    identifier, dialect
+                )
             if matches_source:
                 matches.append(candidate)
         return matches[0] if len(matches) == 1 else None
@@ -373,8 +373,10 @@ def _walk_star_sources(
         if not _is_star(expr):
             continue
         table = _resolve_star_source(select, expr, dialect)
-        if table is None or isinstance(table, exp.Subquery) or not isinstance(
-            table.this, exp.Identifier
+        if (
+            table is None
+            or isinstance(table, exp.Subquery)
+            or not isinstance(table.this, exp.Identifier)
         ):
             return None
         if table.alias_column_names:

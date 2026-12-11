@@ -347,9 +347,9 @@ def test_shared_child_inherited_drop_attributes_only_to_star_supplier(tmp_path):
     )
     by_name = {p.model_name: p for p in updated}
     assert by_name["left_orders"].safety == Safety.DESTRUCTIVE
-    assert [
-        (i.model_name, i.risk) for i in by_name["left_orders"].downstream_impacts
-    ] == [("child", "inherited_drop")]
+    assert [(i.model_name, i.risk) for i in by_name["left_orders"].downstream_impacts] == [
+        ("child", "inherited_drop")
+    ]
     assert by_name["right_orders"].safety == Safety.SAFE
     assert by_name["right_orders"].downstream_impacts == []
 
@@ -404,4 +404,3 @@ def test_ambiguous_star_source_keeps_conservative_inherited_drop(tmp_path):
     assert [(i.model_name, i.risk) for i in updated[0].downstream_impacts] == [
         ("child", "inherited_drop")
     ]
-
