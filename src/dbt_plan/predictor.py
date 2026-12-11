@@ -841,6 +841,26 @@ def analyze_cascade_impacts(
         read_facts: list[ReadProvenance] = []
 
         downstream_to_check = [] if ignore_incremental else downstream_nids
+        def _ephemeral_child_has_intact_schema(
+            ds_node,
+            *,
+            ephemeral_active: bool = (
+                pred.materialization == "ephemeral" and stored_curr is not None
+            ),
+        ) -> bool:
+            if not ephemeral_active or not (base_columns_of and current_columns_of):
+                return False
+            ds_base = base_columns_of(ds_node.name)
+            ds_curr = current_columns_of(ds_node.name)
+            if ds_base is None or ds_curr is None:
+                return False
+            if any(c == "*" or c.endswith(".*") for c in ds_base) or any(
+                c == "*" or c.endswith(".*") for c in ds_curr
+            ):
+                return False
+            return {c.lower() for c in ds_base} == {c.lower() for c in ds_curr}
+
+        deferred_inc_fail: set[str] = set()
         impacts: list[DownstreamImpact] = []
         # Pass 1: what each downstream model becomes. Build failures on
         # on_schema_change=fail, and models that lose a column they never named
@@ -859,11 +879,14 @@ def analyze_cascade_impacts(
             ds_mat = ds_node.materialization
             ds_osc = ds_node.on_schema_change or "ignore"
             failure = None
-            if ds_mat == "incremental" and ds_osc == "fail":
-                failure = "upstream schema changed, on_schema_change=fail"
-            elif ds_mat != "ephemeral" and set_width_mismatch_of:
+            if ds_mat != "ephemeral" and set_width_mismatch_of:
                 if widths := set_width_mismatch_of(ds_node.name):
                     failure = f"positional set operation has different branch widths ({widths[0]} and {widths[1]})"
+            if failure is None and ds_mat == "incremental" and ds_osc == "fail":
+                if _ephemeral_child_has_intact_schema(ds_node):
+                    deferred_inc_fail.add(ds_node.name)
+                else:
+                    failure = "upstream schema changed, on_schema_change=fail"
             if failure:
                 impacts.append(
                     DownstreamImpact(
@@ -911,6 +934,7 @@ def analyze_cascade_impacts(
                 ds_osc = ds_node.on_schema_change or "ignore"
                 broken: dict[str, None] = {}
                 fell_back = False
+                unverified_read = False
                 ds_sql = None
                 ds_sql_path = compiled_sql_index.get(ds_node.name)
                 if ds_sql_path:
@@ -950,6 +974,8 @@ def analyze_cascade_impacts(
                         for col in removed:
                             if patterns[col].search(ds_sql):
                                 broken[col] = None
+                    else:
+                        unverified_read = True
 
                 if broken:
                     verb = "references" if fell_back else "reads"
@@ -960,6 +986,16 @@ def analyze_cascade_impacts(
                             on_schema_change=ds_osc,
                             risk="broken_ref",
                             reason=f"{verb} dropped column(s): {', '.join(broken)}",
+                        )
+                    )
+                if ds_node.name in deferred_inc_fail and (broken or unverified_read):
+                    impacts.append(
+                        DownstreamImpact(
+                            model_name=ds_node.name,
+                            materialization=ds_mat,
+                            on_schema_change=ds_osc,
+                            risk="build_failure",
+                            reason="upstream schema changed, on_schema_change=fail",
                         )
                     )
 
