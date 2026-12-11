@@ -39,8 +39,12 @@ def model_key(node_id: str) -> str:
     spellings both resolve.
     """
     parts = node_id.split(".")
-    if len(parts) >= 4 and _VERSION_TAIL.match(parts[-1]):
-        return f"{parts[-2]}_{parts[-1]}"
+    if len(parts) >= 4:
+        for i in range(len(parts) - 1, 2, -1):
+            if _VERSION_TAIL.match(parts[i]) and all(
+                seg.isdigit() for seg in parts[i + 1 :]
+            ):
+                return f"{parts[i - 1]}_{'.'.join(parts[i:])}"
     return parts[-1]
 
 

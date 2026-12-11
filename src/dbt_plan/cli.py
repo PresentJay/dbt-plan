@@ -1386,12 +1386,15 @@ def _expand_selection(
     selected: set[str] = set()
     unsupported: list[str] = []
     for raw in terms:
-        if not re.fullmatch(r"\+?[\w-]+\+?", raw):
+        if not re.fullmatch(r"\+?[\w.-]+\+?", raw):
             unsupported.append(raw or "<empty>")
             continue
         name = raw.strip("+")
         roots = current_aliases.get(name, set())
         base_roots = base_aliases.get(name, set())
+        if "." in name and not roots and not base_roots:
+            unsupported.append(raw)
+            continue
         if not roots and not base_roots:
             selected.add(name)  # The caller reports unknown names together.
             continue
