@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Start the MCP server from the MCP Registry entry. Clients imported it as
   `uvx dbt-plan`, which ran the analysis CLI and exited; the entry now runs
   `dbt-plan-mcp` with the `mcp` extra. (#386)
+- Prefer the manifest-named root project over the flat-layout guess when a dbt
+  package is named after a model directory, using the manifest's declared model
+  files to tell the two layouts apart, so `stats` counts the root SQL and
+  `snapshot` no longer refuses the baseline as misplaced SQL. (#332)
 
 ### Changed
 

@@ -8,7 +8,7 @@ import shutil
 import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from dbt_plan.config import ConfigError
@@ -352,6 +352,34 @@ def _provenance_problems(
     return problems
 
 
+def _manifest_declared_model_paths(manifest: dict, project: str) -> list[str]:
+    """Where the root project's models were declared, as relative posix paths.
+
+    dbt compiles a model declared at `models/orders.sql` to
+    `<root>/models/orders.sql`, so these paths are the file evidence that tells
+    a standard layout (`<root>` is `compiled/<project>/`) from a flat one
+    (`<root>` is `compiled/`). Only enabled models of the root project count:
+    package models compile elsewhere and disabled models are not compiled.
+    Paths that escape the target directory are not evidence for any layout.
+    """
+    declared = []
+    for node_id, node in (manifest.get("nodes") or {}).items():
+        if not node_id.startswith("model."):
+            continue
+        if node_id.split(".")[1] != project:
+            continue
+        if not (node.get("config") or {}).get("enabled", True):
+            continue
+        path = node.get("original_file_path")
+        if not isinstance(path, str) or not path:
+            continue
+        relative = PurePosixPath(path.replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        declared.append(relative.as_posix())
+    return declared
+
+
 def _find_compiled_dir(
     target_dir: Path, *, manifest_path: Path | None = None
 ) -> CompiledLayout | None:
@@ -370,6 +398,16 @@ def _find_compiled_dir(
     identified from the manifest; only a genuinely undecidable case raises.
     A manifest override changes the lookup metadata, while compiled SQL stays
     under target_dir.
+
+    A package whose name matches a model directory (for example a package called
+    "models") also matches the flat-layout check below, so the name alone cannot
+    tell the two layouts apart: a directory named after the project can itself
+    be a flat layout's model directory. The manifest's declared model files
+    can -- dbt compiles a model declared at `models/orders.sql` to
+    `<root>/models/orders.sql`, where `<root>` is the project's compiled
+    directory in the standard layout and `compiled/` itself in the flat layout.
+    The manifest-named root wins only when its declared files are under it and
+    not under the flat layout.
     """
     compiled = target_dir / "compiled"
     manifest_path = manifest_path or target_dir / "manifest.json"
@@ -403,15 +441,39 @@ def _find_compiled_dir(
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
 
-    # Flat layout: the model directories sit directly under compiled/.
-    if any((compiled / name).is_dir() for name in model_dirs):
-        return CompiledLayout(compiled, model_dirs)
-
     candidates = [
         d
         for d in sorted(compiled.iterdir())
         if d.is_dir() and any((d / name).is_dir() for name in model_dirs)
     ]
+    if root_project:
+        # A package named after a model directory (for example a package
+        # called "models") puts its own compiled directory where a flat
+        # models/ directory would sit, so the flat check below would mistake
+        # the package for the project. The manifest names the project that
+        # owns this target directory -- but the name alone cannot settle it,
+        # because a directory named after the project can itself be a flat
+        # layout's model directory. The manifest's declared model files can:
+        # a declared file that exists under the manifest-named root and not
+        # under the flat layout is evidence for the standard layout, and the
+        # reverse is evidence for the flat one. The root wins only on evidence
+        # for it alone; anything else keeps the old precedence below, so a
+        # flat layout is never misread.
+        root_candidate = next(
+            (candidate for candidate in candidates if candidate.name == root_project),
+            None,
+        )
+        if root_candidate is not None:
+            declared = _manifest_declared_model_paths(raw, root_project)
+            root_has = any((root_candidate / path).is_file() for path in declared)
+            flat_has = any((compiled / path).is_file() for path in declared)
+            if root_has and not flat_has:
+                return CompiledLayout(root_candidate, model_dirs)
+
+    # Flat layout: the model directories sit directly under compiled/.
+    if any((compiled / name).is_dir() for name in model_dirs):
+        return CompiledLayout(compiled, model_dirs)
+
     if not candidates:
         return None
     if len(candidates) > 1:
