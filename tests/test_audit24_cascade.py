@@ -274,3 +274,133 @@ def test_unversioned_fixture_uses_latest_when_two_versions_are_dependencies():
     }
     fixture = build_unit_test_index(manifest)["unit_test.p.fct.t"].fixtures[1]
     assert fixture.model == "orders_v2"
+
+
+def test_shared_child_inherited_drop_attributes_only_to_star_supplier(tmp_path):
+    from dbt_plan.cli import _build_relation_index, _make_star_sources_resolver
+    from dbt_plan.columns import extract_star_sources
+
+    child_sql = tmp_path / "child.sql"
+    child_sql.write_text(
+        "select l.*, r.id as r_id from dev.main.left_orders l "
+        "join dev.main.right_orders r on l.id = r.id",
+        encoding="utf-8",
+    )
+    assert extract_star_sources(child_sql.read_text(encoding="utf-8")) == {"dev.main.left_orders"}
+
+    ambiguous_sql = (
+        "select * from dev.main.left_orders l join dev.main.right_orders r on l.id = r.id"
+    )
+    assert extract_star_sources(ambiguous_sql) is None
+
+    manifest = {
+        "nodes": {
+            "model.p.left_orders": {
+                "name": "left_orders",
+                "relation_name": "dev.main.left_orders",
+                "config": {"materialized": "table"},
+            },
+            "model.p.right_orders": {
+                "name": "right_orders",
+                "relation_name": "dev.main.right_orders",
+                "config": {"materialized": "table"},
+            },
+            "model.p.child": {
+                "name": "child",
+                "relation_name": "dev.main.child",
+                "config": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+            },
+        }
+    }
+    nodes = build_node_index(manifest)
+    rel_idx = _build_relation_index(manifest, nodes)
+    star_sources = _make_star_sources_resolver(
+        {"child": child_sql}, {"child": child_sql}, rel_idx, rel_idx, "snowflake"
+    )
+
+    left_pred = predict_ddl("left_orders", "table", None, ["id", "from_left"], ["id"])
+    right_pred = predict_ddl("right_orders", "table", None, ["id", "from_right"], ["id"])
+
+    updated, _ = analyze_cascade_impacts(
+        predictions=[left_pred, right_pred],
+        model_node_ids={
+            "left_orders": "model.p.left_orders",
+            "right_orders": "model.p.right_orders",
+        },
+        model_cols={
+            "left_orders": (["id", "from_left"], ["id"]),
+            "right_orders": (["id", "from_right"], ["id"]),
+        },
+        all_downstream={
+            "model.p.left_orders": ["model.p.child"],
+            "model.p.right_orders": ["model.p.child"],
+        },
+        node_index=nodes,
+        base_node_index={},
+        compiled_sql_index={"child": child_sql},
+        base_columns_of=lambda n: (
+            ["id", "from_left"] if n in ("left_orders", "child") else ["id", "from_right"]
+        ),
+        current_columns_of=lambda _: ["id"],
+        columns_read_of=lambda n, p: ["id"],
+        star_sources_of=star_sources,
+    )
+    by_name = {p.model_name: p for p in updated}
+    assert by_name["left_orders"].safety == Safety.DESTRUCTIVE
+    assert [(i.model_name, i.risk) for i in by_name["left_orders"].downstream_impacts] == [
+        ("child", "inherited_drop")
+    ]
+    assert by_name["right_orders"].safety == Safety.SAFE
+    assert by_name["right_orders"].downstream_impacts == []
+
+
+def test_ambiguous_star_source_keeps_conservative_inherited_drop(tmp_path):
+    from dbt_plan.cli import _build_relation_index, _make_star_sources_resolver
+
+    child_sql = tmp_path / "child.sql"
+    child_sql.write_text(
+        "select * from dev.main.left_orders l join dev.main.right_orders r on l.id = r.id",
+        encoding="utf-8",
+    )
+    manifest = {
+        "nodes": {
+            "model.p.left_orders": {
+                "name": "left_orders",
+                "relation_name": "dev.main.left_orders",
+                "config": {"materialized": "table"},
+            },
+            "model.p.right_orders": {
+                "name": "right_orders",
+                "relation_name": "dev.main.right_orders",
+                "config": {"materialized": "table"},
+            },
+            "model.p.child": {
+                "name": "child",
+                "relation_name": "dev.main.child",
+                "config": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+            },
+        }
+    }
+    nodes = build_node_index(manifest)
+    rel_idx = _build_relation_index(manifest, nodes)
+    star_sources = _make_star_sources_resolver(
+        {"child": child_sql}, {"child": child_sql}, rel_idx, rel_idx, "snowflake"
+    )
+    right_pred = predict_ddl("right_orders", "table", None, ["id", "from_right"], ["id"])
+    updated, _ = analyze_cascade_impacts(
+        predictions=[right_pred],
+        model_node_ids={"right_orders": "model.p.right_orders"},
+        model_cols={"right_orders": (["id", "from_right"], ["id"])},
+        all_downstream={"model.p.right_orders": ["model.p.child"]},
+        node_index=nodes,
+        base_node_index={},
+        compiled_sql_index={"child": child_sql},
+        base_columns_of=lambda _: ["id", "from_left"],
+        current_columns_of=lambda _: ["id"],
+        columns_read_of=lambda _, __: ["id"],
+        star_sources_of=star_sources,
+    )
+    assert updated[0].safety == Safety.DESTRUCTIVE
+    assert [(i.model_name, i.risk) for i in updated[0].downstream_impacts] == [
+        ("child", "inherited_drop")
+    ]
