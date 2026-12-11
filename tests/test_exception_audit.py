@@ -279,7 +279,7 @@ class TestDiffExceptionHandling:
         assert result[0].base_sql is None  # couldn't decode
         assert result[0].current_sql is None  # not cached when decode failed
 
-    def test_symlinks_skipped(self, tmp_path):
+    def test_symlinks_skipped(self, tmp_path, make_symlink):
         """Symlinks are properly skipped (not followed)."""
         base = tmp_path / "base"
         base.mkdir()
@@ -290,7 +290,7 @@ class TestDiffExceptionHandling:
 
         external = tmp_path / "external.sql"
         external.write_text("SELECT evil FROM hack")
-        (current / "link.sql").symlink_to(external)
+        make_symlink(current / "link.sql", external)
 
         result = diff_compiled_dirs(base, current)
         names = [d.model_name for d in result]
