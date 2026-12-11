@@ -1490,6 +1490,89 @@ class TestRunWithRealCompile:
         assert _run_project_state(run_project) == before
 
 
+@pytest.fixture
+def renamed_model_path_run_project(tmp_path):
+    """main keeps `orders` in `historic models`; feature moves it and drops a column."""
+    project = tmp_path / "renamed run project"
+    (project / "models").mkdir(parents=True)
+    (project / "historic models").mkdir()
+    (project / "dbt_project.yml").write_text(
+        "name: review\nversion: '1.0.0'\nprofile: test_profile\n"
+        'model-paths: ["models", "historic models"]\ntarget-path: "target"\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(DBT_PROJECT / "profiles.yml", project / "profiles.yml")
+    (project / ".gitignore").write_text("target/\nlogs/\n.user.yml\n", encoding="utf-8")
+    (project / "models" / "catalog.sql").write_text(
+        "{{ config(materialized='table') }}\nSELECT 1 AS id\n", encoding="utf-8"
+    )
+    (project / "historic models" / "orders.sql").write_text(
+        "{{ config(materialized='incremental', on_schema_change='sync_all_columns') }}\n"
+        "SELECT 1 AS id, 2 AS doomed\n",
+        encoding="utf-8",
+    )
+    _run_git(project, "init", "-q", "-b", "main")
+    _run_git(project, "config", "user.email", "test@example.com")
+    _run_git(project, "config", "user.name", "Run test")
+    _run_git(project, "config", "core.autocrlf", "false")
+    _run_git(project, "add", "-A")
+    _run_git(project, "commit", "-qm", "baseline: orders in historic models")
+    _run_git(project, "checkout", "-qb", "feature")
+    (project / "current models").mkdir()
+    _run_git(project, "mv", "historic models/orders.sql", "current models/orders.sql")
+    (project / "current models" / "orders.sql").write_text(
+        "{{ config(materialized='incremental', on_schema_change='sync_all_columns') }}\n"
+        "SELECT 1 AS id\n",
+        encoding="utf-8",
+    )
+    (project / "dbt_project.yml").write_text(
+        "name: review\nversion: '1.0.0'\nprofile: test_profile\n"
+        'model-paths: ["models", "current models"]\ntarget-path: "target"\n',
+        encoding="utf-8",
+    )
+    _run_git(project, "add", "-A")
+    _run_git(project, "commit", "-qm", "move orders to current models, drop doomed")
+    return project
+
+
+def _real_run_against(project):
+    command = shlex.join([_DBT, "compile", "--profiles-dir", ".", "--target-path", "target"])
+    return _dbt_plan(
+        [
+            "run",
+            "--project-dir",
+            str(project),
+            "--against",
+            "main",
+            "--compile-command",
+            command,
+            "--format",
+            "json",
+        ],
+        timeout=150,  # run invokes dbt twice, unlike the artifact-only commands
+    )
+
+
+class TestRunWithRenamedModelPath:
+    def test_second_run_reports_the_same_drop(self, renamed_model_path_run_project):
+        """#346: the second `run` against the same target must report the same drop.
+
+        The first run's current compile leaves `current models/orders.sql` in
+        the shared target; the second run's baseline compile must not fail the
+        snapshot over that stale file.
+        """
+        first = _real_run_against(renamed_model_path_run_project)
+        assert first.returncode == 1, first.stderr
+        assert "doomed" in first.stdout
+        second = _real_run_against(renamed_model_path_run_project)
+        assert second.returncode == 1, second.stderr
+        report = json.loads(second.stdout)
+        assert any(
+            model["model_name"] == "orders" and model["columns_removed"] == ["doomed"]
+            for model in report["models"]
+        )
+
+
 @pytest.mark.parametrize("finding", ["safe", "warning", "destructive"])
 def test_generated_workflow_compiles_reports_and_gates_real_changes(
     run_project, tmp_path, finding

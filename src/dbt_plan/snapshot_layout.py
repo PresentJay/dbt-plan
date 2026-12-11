@@ -122,3 +122,85 @@ def read_snapshot_layout(
             raise _error(f"Snapshot layout_version 1 has misplaced SQL: {sql.relative_to(root)}")
     provenance["layout_status"] = "versioned"
     return SnapshotLayout(root, dirs, provenance)
+
+
+def drop_stale_compiled_sql(
+    base: Path, model_dirs: tuple[str, ...], manifest: dict
+) -> list[str] | None:
+    """Drop compiled SQL a previous revision left in a snapshot staging area.
+
+    `dbt compile` does not remove compiled SQL for model paths the current
+    revision no longer uses, so a target directory shared by two revisions
+    holds both. The snapshot must contain only the revision its manifest
+    describes; anything else makes layout validation refuse the snapshot, so
+    a second `run` against the same target fails on unchanged inputs.
+
+    A staged file counts as stale only when the manifest declares the same
+    model (same compiled file stem) under a different top-level directory --
+    the model moved model-paths between revisions -- and the same model also
+    has a valid current compiled copy staged under that declared directory.
+    That copy is what proves the leftover is a duplicate from another
+    revision and not the model's only compiled SQL: without it, dropping the
+    file would publish a baseline missing the model. Returns the dropped
+    paths, relative to the compiled root, or None when any file outside the
+    snapshot's own layout cannot be explained that way. Genuinely misplaced
+    SQL stays an error; nothing is dropped unless every stray file is stale.
+    """
+    root = base / "compiled"
+    if not root.is_dir():
+        return None
+    dirs = set(model_dirs) or {"models"}
+    non_model_dirs = {"tests", "snapshots", "analyses", "macros"}
+    project = (manifest.get("metadata") or {}).get("project_name")
+    declared_root: dict[str, str] = {}
+    for node_id, node in (manifest.get("nodes") or {}).items():
+        if not isinstance(node, dict):
+            continue
+        declared = node.get("original_file_path")
+        if node_id.startswith("model."):
+            if project and node_id.split(".")[1] != project:
+                continue
+            if node.get("language") == "python" or not (node.get("config") or {}).get(
+                "enabled", True
+            ):
+                continue
+            if isinstance(declared, str) and declared:
+                try:
+                    declared_root[PurePosixPath(declared.replace("\\", "/")).stem] = (
+                        manifest_path_root(declared)
+                    )
+                except SnapshotLayoutError:
+                    return None
+            elif isinstance(node.get("name"), str):
+                declared_root[node["name"]] = "models"
+        elif isinstance(declared, str) and declared:
+            try:
+                non_model_dirs.add(manifest_path_root(declared))
+            except SnapshotLayoutError:
+                return None
+    allowed = dirs | non_model_dirs
+    misplaced: list[Path] = []
+    current_copies: dict[str, set[str]] = {}
+    for sql in root.rglob(SQL_FILE_GLOB):
+        parts = sql.relative_to(root).parts
+        if len(parts) < 2 or parts[0] not in allowed:
+            misplaced.append(sql)
+        else:
+            current_copies.setdefault(sql.stem, set()).add(parts[0])
+    if not misplaced:
+        return None
+    for sql in misplaced:
+        stem = sql.stem
+        if stem not in declared_root or declared_root[stem] == sql.relative_to(root).parts[0]:
+            return None
+        if declared_root[stem] not in current_copies.get(stem, ()):
+            return None
+    dropped: list[str] = []
+    for sql in misplaced:
+        sql.unlink()
+        dropped.append(str(sql.relative_to(root)))
+        parent = sql.parent
+        while parent != root and not parent.is_symlink() and not any(parent.iterdir()):
+            parent.rmdir()
+            parent = parent.parent
+    return dropped

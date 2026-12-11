@@ -309,6 +309,123 @@ def test_baseline_uses_its_own_model_paths(tmp_path, capsys, legacy):
     assert baseline_bytes(tmp_path) == before
 
 
+def test_snapshot_drops_stale_sql_from_another_revision_model_path(tmp_path, capsys):
+    """#346: a shared target keeps the previous revision's compiled SQL.
+
+    `dbt compile` does not remove compiled SQL for a model path the current
+    revision no longer uses, so a second `run` snapshots a tree holding both
+    revisions' `orders.sql`. The snapshot must keep only the revision its
+    manifest describes, and the following check must still report the drop
+    the first run reported.
+    """
+    manifest = _minimal_manifest(
+        {
+            "orders": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+            "catalog": {"materialized": "table"},
+        }
+    )
+    orders = manifest["nodes"]["model.my_project.orders"]
+    orders["original_file_path"] = "historic models/orders.sql"
+    manifest["nodes"]["model.my_project.catalog"]["original_file_path"] = "models/catalog.sql"
+    target = tmp_path / "target"
+    compiled = target / "compiled/my_project"
+    (compiled / "historic models").mkdir(parents=True)
+    (compiled / "historic models/orders.sql").write_text("select 1 as id, 2 as doomed")
+    (compiled / "models").mkdir()
+    (compiled / "models/catalog.sql").write_text("select 1 as id")
+    # Stale compiled SQL the other revision left in the shared target.
+    (compiled / "current models").mkdir()
+    (compiled / "current models/orders.sql").write_text("select 1 as id")
+    (target / "manifest.json").write_text(json.dumps(manifest))
+
+    _do_snapshot(_snapshot_args(tmp_path))
+    output = capsys.readouterr()
+    assert "stale compiled SQL" in output.err
+    assert "current models/orders.sql" in output.err
+    base = tmp_path / ".dbt-plan/base/compiled"
+    assert (base / "historic models/orders.sql").read_text() == "select 1 as id, 2 as doomed"
+    assert (base / "models/catalog.sql").exists()
+    assert not (base / "current models").exists()
+
+    # The current revision moved the model and dropped the column.
+    orders["original_file_path"] = "current models/orders.sql"
+    (target / "manifest.json").write_text(json.dumps(manifest))
+    args = _check_args(tmp_path)
+    args.fail_on = "destructive"
+    assert _do_check(args) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["models"][0]["columns_removed"] == ["doomed"]
+
+
+def test_snapshot_keeps_unexplained_misplaced_sql_an_error(tmp_path):
+    """#346: SQL no manifest model explains stays a layout error.
+
+    A renamed model leaves compiled SQL whose stem matches no model in the
+    snapshot manifest, so it cannot be told apart from genuinely misplaced
+    SQL. The snapshot must still refuse, and say how to get a clean target.
+    """
+    manifest = _minimal_manifest({"orders": {}})
+    manifest["nodes"]["model.my_project.orders"]["original_file_path"] = "models/orders.sql"
+    _setup_target(tmp_path, {"orders": "select 1 as id"}, manifest)
+    stray = tmp_path / "target/compiled/my_project/elsewhere"
+    stray.mkdir()
+    (stray / "orders_new.sql").write_text("select 1 as id")
+    result = _dbt_plan(["snapshot", "--project-dir", str(tmp_path)])
+    assert result.returncode == 3, result.stderr
+    assert "misplaced SQL" in result.stderr
+    assert "fresh target directory" in result.stderr
+    assert not (tmp_path / ".dbt-plan/base").exists()
+
+
+def test_snapshot_keeps_misplaced_sql_without_a_valid_current_copy(tmp_path, capsys):
+    """#409 review: don't drop a stray file on the manifest alone.
+
+    Start with `models/orders.sql` and `models/catalog.sql` in the compiled
+    target, then move just the compiled `orders.sql` one level outside
+    `models/`, with no valid copy left under `models/`. The snapshot has to
+    refuse (exit 3) and leave the baseline alone: that moved file might be
+    the model's only compiled SQL, not a leftover from another revision.
+    Once a valid copy is back under `models/`, the same stray file really is
+    a leftover and the snapshot can drop it.
+    """
+    manifest = _minimal_manifest(
+        {
+            "orders": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+            "catalog": {"materialized": "table"},
+        }
+    )
+    manifest["nodes"]["model.my_project.orders"]["original_file_path"] = "models/orders.sql"
+    manifest["nodes"]["model.my_project.catalog"]["original_file_path"] = "models/catalog.sql"
+    _setup_target(
+        tmp_path,
+        {"orders": "select 1 as id, 2 as amount", "catalog": "select 1 as id"},
+        manifest,
+    )
+    _do_snapshot(_snapshot_args(tmp_path))
+    capsys.readouterr()
+    before = baseline_bytes(tmp_path)
+
+    compiled = tmp_path / "target/compiled/my_project"
+    (compiled / "models/orders.sql").rename(compiled / "orders.sql")
+    result = _dbt_plan(["snapshot", "--project-dir", str(tmp_path)])
+    assert result.returncode == 3, result.stderr
+    assert "misplaced SQL" in result.stderr
+    assert "Snapshot saved" not in result.stderr
+    assert baseline_bytes(tmp_path) == before
+
+    # A valid current copy under the manifest-declared path is the evidence
+    # the stray file is a leftover: the snapshot may drop it now.
+    (compiled / "models/orders.sql").write_text("select 1 as id, 2 as amount")
+    result = _dbt_plan(["snapshot", "--project-dir", str(tmp_path)])
+    assert result.returncode == 0, result.stderr
+    assert "stale compiled SQL" in result.stderr
+    assert "orders.sql" in result.stderr
+    base = tmp_path / ".dbt-plan/base/compiled"
+    assert (base / "models/orders.sql").read_text() == "select 1 as id, 2 as amount"
+    assert (base / "models/catalog.sql").exists()
+    assert not (base / "orders.sql").exists()
+
+
 @pytest.mark.parametrize("resource", ["snapshot", "python"])
 def test_versioned_manifest_only_snapshot(project, capsys, resource):
     shutil.rmtree(project / "target/compiled")

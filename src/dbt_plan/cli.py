@@ -441,7 +441,11 @@ def _do_snapshot(args: argparse.Namespace) -> None:
     """Save current compiled state as baseline (compiled SQL + manifest)."""
     from dbt_plan.diff import iter_model_sql
     from dbt_plan.manifest import build_model_id_index, normalize_manifest_paths
-    from dbt_plan.snapshot_layout import LAYOUT_VERSION, read_snapshot_layout
+    from dbt_plan.snapshot_layout import (
+        LAYOUT_VERSION,
+        drop_stale_compiled_sql,
+        read_snapshot_layout,
+    )
     from dbt_plan.snapshot_store import staged_snapshot
 
     project_dir = Path(args.project_dir)
@@ -513,7 +517,25 @@ def _do_snapshot(args: argparse.Namespace) -> None:
                 encoding="utf-8",
             )
             _, staged_model_dirs = _manifest_layout(stage)
-            layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            try:
+                layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            except SnapshotLayoutError:
+                # A target directory shared by two revisions keeps the previous
+                # revision's compiled SQL for model paths the current revision
+                # no longer uses. Drop it from the staged snapshot when the
+                # manifest identifies it as the same model under another path;
+                # anything unidentified stays a layout error.
+                dropped = drop_stale_compiled_sql(stage, staged_model_dirs, manifest)
+                if dropped is None:
+                    raise
+                for relative in dropped:
+                    print(
+                        "Warning: ignoring stale compiled SQL from another revision: "
+                        f"{relative}. The snapshot keeps only this revision's "
+                        "compiled SQL.",
+                        file=sys.stderr,
+                    )
+                layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
             normalize_manifest_paths(manifest)
             stale = _mismatched_baseline_models(
                 manifest,
@@ -533,6 +555,14 @@ def _do_snapshot(args: argparse.Namespace) -> None:
             "then run 'dbt-plan snapshot'.",
             file=sys.stderr,
         )
+        if "has misplaced SQL" in problem:
+            print(
+                "  The target directory may still hold compiled SQL from another "
+                "revision, for example after a model moved to a different "
+                "model-path. Re-run 'dbt compile' into a fresh target directory "
+                "and snapshot again.",
+                file=sys.stderr,
+            )
         sys.exit(ERROR_EXIT_CODE)
     print(f"Snapshot saved to {base_dir}", file=sys.stderr)
 
