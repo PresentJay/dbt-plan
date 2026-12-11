@@ -247,7 +247,7 @@ class TestTruncatingALongCascade:
             for i in range(n_destructive)
         ]
 
-    def _result(self, impacts):
+    def _result(self, impacts, max_cascade_lines=10):
         from dataclasses import replace as _replace
 
         from dbt_plan.formatter import CheckResult
@@ -259,7 +259,10 @@ class TestTruncatingALongCascade:
             base_columns=["a"],
             current_columns=["a"],
         )
-        return CheckResult([_replace(pred, downstream_impacts=impacts)])
+        return CheckResult(
+            [_replace(pred, downstream_impacts=impacts)],
+            max_cascade_lines=max_cascade_lines,
+        )
 
     def test_a_short_list_is_printed_whole(self):
         from dbt_plan.formatter import format_text
@@ -274,6 +277,41 @@ class TestTruncatingALongCascade:
         out = format_text(self._result(self._impacts(3, 40)), color=False)
         assert out.count("INHERITED_DROP") == 3, "the cut must never remove the worst"
         assert ">> ... and 33 more -- use --format json for all of them" in out
+
+    def test_a_smaller_cap_shows_fewer_and_counts_the_rest(self):
+        """max_cascade_lines=3 keeps only the 3 destructive impacts. (#102)"""
+        from dbt_plan.formatter import format_text
+
+        out = format_text(self._result(self._impacts(3, 40), max_cascade_lines=3), color=False)
+        assert out.count("INHERITED_DROP") == 3, "the cut must never remove the worst"
+        assert out.count(">> ") == 4  # 3 impacts + the held-back line
+        assert ">> ... and 40 more -- use --format json for all of them" in out
+
+    def test_zero_means_no_limit(self):
+        """max_cascade_lines=0 prints every impact, with no held-back line. (#102)"""
+        from dbt_plan.formatter import format_text
+
+        out = format_text(self._result(self._impacts(3, 40), max_cascade_lines=0), color=False)
+        assert out.count(">> ") == 43
+        assert "more -- use --format json" not in out
+
+    def test_github_honours_the_cap(self):
+        """The github format truncates at the configured cap too. (#102)"""
+        from dbt_plan.formatter import format_github
+
+        out = format_github(self._result(self._impacts(3, 40), max_cascade_lines=3))
+        assert out.count("INHERITED_DROP") == 3
+        assert "- ... and 40 more -- use `--format json` for all of them" in out
+
+    def test_json_is_complete_at_any_cap(self):
+        """JSON still carries every impact when text truncates. (#102)"""
+        import json
+
+        from dbt_plan.formatter import format_json
+
+        out = json.loads(format_json(self._result(self._impacts(3, 40), max_cascade_lines=3)))
+        assert len(out["models"][0]["downstream_impacts"]) == 43
+        assert out["summary"]["cascade_risks"] == 43
 
     def test_json_still_carries_every_one(self):
         import json

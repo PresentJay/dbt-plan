@@ -35,18 +35,21 @@ _MAX_DATA_TEST_NAME = 50
 _DATA_TEST_NAME_TAIL = 12
 
 
-def _impacts_to_show(impacts: list) -> tuple[list, int]:
+def _impacts_to_show(impacts: list, limit: int = _MAX_IMPACT_LINES) -> tuple[list, int]:
     """The cascade impacts to print, worst first, and how many were held back.
 
     A `select *` chain can put every model in the project downstream of one
     change, and a hundred bullets in a pull request comment is a wall nobody
     reads. Sorted before truncating so the cut only ever removes the least
-    severe; `--format json` still carries all of them.
+    severe; `--format json` still carries all of them. A limit of 0 means no
+    limit -- print every impact.
     """
     ordered = sorted(
         impacts, key=lambda imp: _SAFETY_ORDER[RISK_SAFETY.get(imp.risk, Safety.WARNING)]
     )
-    return ordered[:_MAX_IMPACT_LINES], max(0, len(ordered) - _MAX_IMPACT_LINES)
+    if limit == 0:
+        return ordered, 0
+    return ordered[:limit], max(0, len(ordered) - limit)
 
 
 def _exposure_line(exposure) -> str:
@@ -116,6 +119,9 @@ class CheckResult:
     # not the revision it claims to be. Either way the report must not be read
     # as safe (see #155).
     baseline_problem: str | None = None
+    # Cascade impacts printed per model in text/github output; 0 means all.
+    # The default is the historical cap. JSON always carries every impact.
+    max_cascade_lines: int = field(default=_MAX_IMPACT_LINES, kw_only=True)
 
     analysis: dict = field(default_factory=dict)
     # Names resolving to more than one manifest resource cannot authorize a waiver.
@@ -573,7 +579,7 @@ def format_text(result: CheckResult, *, color: bool | None = None) -> str:
         if downstream:
             lines.append(_format_downstream_line(downstream))
         # Cascade impacts
-        shown, held_back = _impacts_to_show(pred.downstream_impacts)
+        shown, held_back = _impacts_to_show(pred.downstream_impacts, result.max_cascade_lines)
         for impact, display_name in zip(shown, _display_impact_names(shown), strict=True):
             risk_label = _colored(
                 impact.risk.upper(), RISK_SAFETY.get(impact.risk, Safety.WARNING)
@@ -694,7 +700,7 @@ def format_github(result: CheckResult) -> str:
         downstream = result.downstream_map.get(pred.model_name, [])
         if downstream:
             lines.append("- " + _format_downstream_line(downstream).lstrip())
-        shown, held_back = _impacts_to_show(pred.downstream_impacts)
+        shown, held_back = _impacts_to_show(pred.downstream_impacts, result.max_cascade_lines)
         for impact, display_name in zip(shown, _display_impact_names(shown), strict=True):
             risk_icon = _SAFETY_ICON[RISK_SAFETY.get(impact.risk, Safety.WARNING)]
             waiver = (

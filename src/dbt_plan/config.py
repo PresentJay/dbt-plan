@@ -56,6 +56,9 @@ class Config:
     # the exit code. Named models only -- there is deliberately no "all".
     acknowledge_models: list[str] = field(default_factory=list)
     warning_exit_code: int = 2
+    # Cascade impacts printed per model in text/github output. 0 means no
+    # limit -- print every impact. JSON always carries all of them.
+    max_cascade_lines: int = field(default=10, kw_only=True)
     fail_on: str | None = None
     format: str = "text"
     no_color: bool = False
@@ -124,6 +127,7 @@ class Config:
             "dialect",
             "include_packages",
             "compile_command",
+            "max_cascade_lines",
         }
 
         line_number = 0
@@ -207,6 +211,15 @@ class Config:
                     val = int(value)
                     if 0 <= val <= 255:
                         self.warning_exit_code = val
+                    else:
+                        self._warn_config(project_dir, line_number, f"cannot understand {key}")
+                except ValueError:
+                    self._warn_config(project_dir, line_number, f"cannot understand {key}")
+            elif key == "max_cascade_lines":
+                try:
+                    val = int(value)
+                    if val >= 0:
+                        self.max_cascade_lines = val
                     else:
                         self._warn_config(project_dir, line_number, f"cannot understand {key}")
                 except ValueError:
@@ -347,6 +360,13 @@ class Config:
                     "expected an integer from 0 to 255",
                     file=sys.stderr,
                 )
+        if mcl := os.environ.get("DBT_PLAN_MAX_CASCADE_LINES"):
+            try:
+                val = int(mcl)
+                if val >= 0:
+                    self.max_cascade_lines = val
+            except ValueError:
+                pass
         if cc := os.environ.get("DBT_PLAN_COMPILE_COMMAND"):
             if cc:
                 self.compile_command = cc

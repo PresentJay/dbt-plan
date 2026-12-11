@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Make the cascade line cap configurable with `max_cascade_lines` (config file,
+  `DBT_PLAN_MAX_CASCADE_LINES`, or `--max-cascade-lines` on `check` and `run`).
+  `0` means no limit; text and github output still sort worst-first and JSON
+  still carries every impact. (#102)
+
 ### Fixed
 
 - Warn on stderr when `DBT_PLAN_FORMAT` holds an invalid value instead of

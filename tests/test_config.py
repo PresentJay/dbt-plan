@@ -11,10 +11,15 @@ class TestConfigDefaults:
         config = Config.load(tmp_path)
         assert config.ignore_models == []
         assert config.warning_exit_code == 2
+        assert config.max_cascade_lines == 10
         assert config.format == "text"
         assert config.no_color is False
         assert config.verbose is False
         assert config.dialect == "snowflake"
+
+    def test_constructor_preserves_positional_policy_options(self):
+        config = Config([], [], 2, "destructive", "json")
+        assert (config.fail_on, config.format) == ("destructive", "json")
 
 
 class TestConfigFile:
@@ -29,6 +34,32 @@ class TestConfigFile:
         (tmp_path / ".dbt-plan.yml").write_text("warning_exit_code: 0\n")
         config = Config.load(tmp_path)
         assert config.warning_exit_code == 0
+
+    def test_load_max_cascade_lines(self, tmp_path):
+        """Parses max_cascade_lines as integer."""
+        (tmp_path / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 3
+
+    def test_load_max_cascade_lines_zero_means_no_limit(self, tmp_path):
+        """0 means print every cascade impact, not none of them."""
+        (tmp_path / ".dbt-plan.yml").write_text("max_cascade_lines: 0\n")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 0
+
+    def test_max_cascade_lines_rejects_negative(self, tmp_path, capsys):
+        """A negative cap is not a setting; the default stands."""
+        (tmp_path / ".dbt-plan.yml").write_text("max_cascade_lines: -1\n")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 10  # default
+        assert ":1: warning: cannot understand max_cascade_lines" in capsys.readouterr().err
+
+    def test_file_max_cascade_lines_non_numeric(self, tmp_path, capsys):
+        """Non-numeric max_cascade_lines in config file is ignored."""
+        (tmp_path / ".dbt-plan.yml").write_text("max_cascade_lines: abc\n")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 10  # default
+        assert ":1: warning: cannot understand max_cascade_lines" in capsys.readouterr().err
 
     def test_load_format(self, tmp_path):
         """Parses format option."""
@@ -261,6 +292,31 @@ class TestEnvVars:
         config = Config.load(tmp_path)
         assert config.warning_exit_code == 2
         assert capsys.readouterr().err == ""
+
+    def test_env_max_cascade_lines(self, tmp_path, monkeypatch):
+        """DBT_PLAN_MAX_CASCADE_LINES overrides config."""
+        (tmp_path / ".dbt-plan.yml").write_text("max_cascade_lines: 3\n")
+        monkeypatch.setenv("DBT_PLAN_MAX_CASCADE_LINES", "5")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 5
+
+    def test_env_max_cascade_lines_zero(self, tmp_path, monkeypatch):
+        """DBT_PLAN_MAX_CASCADE_LINES=0 means no limit."""
+        monkeypatch.setenv("DBT_PLAN_MAX_CASCADE_LINES", "0")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 0
+
+    def test_env_max_cascade_lines_rejects_negative(self, tmp_path, monkeypatch):
+        """Env var with a negative cap is ignored."""
+        monkeypatch.setenv("DBT_PLAN_MAX_CASCADE_LINES", "-5")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 10  # default
+
+    def test_env_max_cascade_lines_non_numeric(self, tmp_path, monkeypatch):
+        """Env var with a non-numeric cap is ignored."""
+        monkeypatch.setenv("DBT_PLAN_MAX_CASCADE_LINES", "abc")
+        config = Config.load(tmp_path)
+        assert config.max_cascade_lines == 10  # default
 
     def test_warning_exit_code_rejects_negative(self, tmp_path):
         """Negative warning_exit_code is rejected (shell incompatible)."""
