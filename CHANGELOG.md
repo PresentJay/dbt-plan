@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Warn on stderr when `DBT_PLAN_FORMAT` holds an invalid value instead of
+  silently falling back to the project format. The warning names the variable
+  and the available values (`text`, `github`, `json`); precedence, fallback
+  and JSON stdout are unchanged. (#350)
 - Attribute a column read inside a correlated subquery to the physical table in
   the enclosing scope, so a healthy child is no longer reported as a broken
   reference when a sibling reads the dropped column. (#335)

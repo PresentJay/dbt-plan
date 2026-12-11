@@ -156,7 +156,9 @@ finding, exits 1, and writes the completed JSON report to stdout.
 `format` follows the usual precedence exactly: an explicit `--format` flag beats
 `DBT_PLAN_FORMAT`, which beats the config file, which beats the `text` default.
 The environment variable is applied on top of the file, so `DBT_PLAN_FORMAT`
-overrides a file `format` (including an explicit `format: text`).
+overrides a file `format` (including an explicit `format: text`). An invalid
+`DBT_PLAN_FORMAT` value warns on stderr and falls back to the file format,
+just as an invalid `format:` line in the file warns and falls back to `text`.
 
 The boolean settings read from the environment have a deliberate asymmetry: only
 truthy values (`true`, `1`, `yes`, case-insensitive) enable them.
