@@ -419,7 +419,9 @@ Starting with v0.16.0, execution failures and review findings use separate exit 
 `warning_exit_code` still controls review findings; its default remains `2`.
 Setting it to `0` does not suppress execution errors. Code `3` is reserved and cannot
 be used for warnings. The Action fails on execution errors even with `fail-on: never`.
-See [the migration guide](https://github.com/PresentJay/dbt-plan/blob/main/docs/exit-codes.md) before upgrading a CI script or pinned Action.
+See [the migration guide](https://github.com/PresentJay/dbt-plan/blob/main/docs/exit-codes.md) before upgrading a CI script or pinned Action, and
+[action version pinning](https://github.com/PresentJay/dbt-plan/blob/main/docs/action-version-pinning.md) for what the `uses:` ref and the
+`version` input each pin.
 
 ## How It Works
 
