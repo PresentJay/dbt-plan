@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Attribute a column read inside a correlated subquery to the physical table in
   the enclosing scope, so a healthy child is no longer reported as a broken
   reference when a sibling reads the dropped column. (#335)
+- Accept exact compiled model names with combining marks in `--select`, so a
+  model such as `café` spelled with a combining accent can be selected by its
+  compiled stem. NFC and NFD spellings stay separate models. (#379)
 - Report SQL and manifest changes that could previously pass unnoticed, including
   ambiguous DuckDB output names, changes to enforced contracts and snapshots,
   and broken downstream reads and unit tests. (#326, #328, #331, #333, #336)

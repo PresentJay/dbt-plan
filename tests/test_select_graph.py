@@ -151,3 +151,68 @@ class TestCompiledNames:
     def test_version_family_is_not_implicitly_expanded(self, index):
         # The caller rejects this unresolved name and explains explicit version selection.
         assert _expand_selection("orders", {}, index) == ({"orders"}, [])
+
+
+class TestCombiningMarks:
+    """Exact compiled stems may carry combining marks (#379).
+
+    dbt accepts a model file named ``cafe\\u0301.sql`` (ASCII e + U+0301), but
+    the selector only allowed Python word characters and hyphens, so the exact
+    stem was rejected with exit 3. Names match exactly, never normalized: an
+    NFC stem and an NFD stem are separate models.
+    """
+
+    _NFD = "cafe\u0301"  # e + U+0301
+    _NFC = "caf\u00e9"  # single code point U+00E9
+
+    @pytest.fixture
+    def index(self):
+        return build_model_id_index(
+            {
+                "metadata": {"project_name": "p"},
+                "nodes": {
+                    f"model.p.{name}": {"name": name, "path": f"{name}.sql", "config": {}}
+                    for name in (self._NFD, self._NFC)
+                },
+            }
+        )
+
+    def test_nfd_stem_selects_the_nfd_model(self, index):
+        assert _expand_selection(self._NFD, {}, index) == ({self._NFD}, [])
+
+    def test_nfc_stem_selects_the_nfc_model(self, index):
+        assert _expand_selection(self._NFC, {}, index) == ({self._NFC}, [])
+
+    def test_the_two_forms_stay_separate_models(self, index):
+        """Selecting one form must not also select the other."""
+        assert _expand_selection(self._NFD, {}, index)[0] == {self._NFD}
+        assert _expand_selection(self._NFC, {}, index)[0] == {self._NFC}
+
+    def test_combining_mark_term_with_a_graph_operator(self, index):
+        graph = {f"model.p.{self._NFD}": ["model.p.reader"]}
+        index_with_reader = build_model_id_index(
+            {
+                "metadata": {"project_name": "p"},
+                "nodes": {
+                    f"model.p.{self._NFD}": {
+                        "name": self._NFD,
+                        "path": f"{self._NFD}.sql",
+                        "config": {},
+                    },
+                    "model.p.reader": {"name": "reader", "path": "reader.sql", "config": {}},
+                },
+            }
+        )
+        assert _expand_selection(f"{self._NFD}+", graph, index_with_reader) == (
+            {self._NFD, "reader"},
+            [],
+        )
+
+    def test_combining_mark_term_unions_with_another_term(self, index):
+        selected, unsupported = _expand_selection(f"{self._NFD}, {self._NFC}", {}, index)
+        assert selected == {self._NFD, self._NFC}
+        assert unsupported == []
+
+    def test_run_syntax_check_accepts_a_combining_mark_term(self):
+        """`run` validates syntax with empty indexes before compiling."""
+        assert _expand_selection(self._NFD, {}, {}) == ({self._NFD}, [])
