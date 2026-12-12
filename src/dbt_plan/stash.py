@@ -75,6 +75,81 @@ def worktree_status(project_dir: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _has_git_index(project_dir: Path) -> bool:
+    """Return True only if ``project_dir`` lives inside a Git worktree with an index file."""
+    resolved = project_dir.resolve()
+    for candidate in (resolved, *resolved.parents):
+        dot_git = candidate / ".git"
+        if dot_git.is_dir():
+            return (dot_git / "index").is_file()
+        if dot_git.is_file():
+            try:
+                content = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                return False
+            if content.startswith("gitdir:"):
+                raw_dir = content.split(":", 1)[1].strip()
+                git_dir = Path(raw_dir)
+                if not git_dir.is_absolute():
+                    git_dir = candidate / git_dir
+                return (git_dir / "index").is_file()
+            return False
+    return False
+
+
+def hidden_modified_files(project_dir: Path, baseline_ref: str = "HEAD") -> list[str]:
+    """Return tracked paths whose ``--assume-unchanged`` flag hides changes vs ``baseline_ref``.
+
+    ``git ls-files -v`` marks ``--assume-unchanged`` entries with a lowercase status
+    character (e.g. ``h``), while sparse-checkout / ``--skip-worktree`` entries use
+    uppercase ``S``. Leaving ``S`` alone avoids flagging or writing into sparse
+    paths; only lowercase entries are compared read-only against ``baseline_ref``.
+    """
+    if not _has_git_index(project_dir):
+        return []
+    top = _git(project_dir, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return []
+    repo_root = Path(top.stdout.removesuffix("\n"))
+    listed = subprocess.run(
+        ["git", "ls-files", "-v", "-z"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        cwd=str(repo_root),
+    )
+    if listed.returncode != 0:
+        return []
+
+    hidden: list[str] = []
+    for entry in listed.stdout.split("\0"):
+        if len(entry) < 3 or entry[1] != " ":
+            continue
+        tag, rel_path = entry[0], entry[2:]
+        if not tag.islower():
+            continue
+        work_path = repo_root / rel_path
+        work_bytes = work_path.read_bytes() if work_path.is_file() else None
+        base = subprocess.run(
+            ["git", "cat-file", "blob", f"{baseline_ref}:{rel_path}"],
+            capture_output=True,
+            cwd=str(repo_root),
+        )
+        if base.returncode == 0:
+            if work_bytes is None or work_bytes != base.stdout:
+                hidden.append(rel_path)
+            continue
+        idx = subprocess.run(
+            ["git", "cat-file", "blob", f":{rel_path}"],
+            capture_output=True,
+            cwd=str(repo_root),
+        )
+        if idx.returncode == 0 and (work_bytes is None or work_bytes != idx.stdout):
+            hidden.append(rel_path)
+    return hidden
+
+
 def _check_pending_operation(project_dir: Path) -> None:
     result = _git(project_dir, "rev-parse", "--absolute-git-dir")
     if result.returncode != 0:

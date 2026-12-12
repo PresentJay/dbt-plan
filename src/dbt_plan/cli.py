@@ -2964,6 +2964,7 @@ def _do_run(args: argparse.Namespace) -> int:
         StashError,
         borrowed_head,
         clean_worktree,
+        hidden_modified_files,
         merge_base,
         worktree_status,
     )
@@ -3095,6 +3096,22 @@ def _do_run(args: argparse.Namespace) -> int:
             f"Baseline: your last commit ({head_id}). Anything already committed on "
             f"this branch is not compared -- pass --against main for that."
         )
+
+    hidden = hidden_modified_files(project_dir, baseline_ref=baseline_ref or "HEAD")
+    if hidden:
+        listed = ", ".join(hidden[:5])
+        if len(hidden) > 5:
+            listed += f" (and {len(hidden) - 5} more)"
+        ref_label = baseline_ref[:12] if baseline_ref else "HEAD"
+        print(
+            "Error: cannot safely establish a clean baseline because tracked file(s) "
+            f"marked assume-unchanged differ from {ref_label}: {listed}\n"
+            "  Git hides assume-unchanged edits from `git status` and `git stash`, "
+            "so both sides would compile the modified file.\n"
+            f"  Clear the flag without losing edits using: git update-index --no-assume-unchanged {hidden[0]}",
+            file=sys.stderr,
+        )
+        return ERROR_EXIT_CODE
 
     # 3-4. Borrow a clean tree, and HEAD if asked. Both restores are structural,
     # and HEAD comes back before the stash is popped so the work lands on the
