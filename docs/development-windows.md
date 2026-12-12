@@ -269,3 +269,17 @@ SKIPPED [1] tests\test_compiled_fixture.py:106: fixture regeneration needs dbt-c
   the `make` quickstart and real-dbt integration setup
 - [Exit codes and migration](exit-codes.md) — the 0.16.0 exit-code contract
 - [Configuration reference](configuration.md)
+
+## Native Windows compile-to-report smoke test
+
+With the integration versions installed in your Windows virtual environment, run:
+
+~~~powershell
+python -m pip install -e ".[test]" dbt-core==1.11.7 dbt-duckdb==1.10.1
+$env:DBT_PLAN_WINDOWS_SMOKE = "1"
+python -m pytest -q tests/test_native_windows_dbt.py
+~~~
+
+The test compiles the fixture under a nested model path using DuckDB, checks the
+unchanged snapshot, then drops one column and verifies its name and source path
+in the JSON report. It also checks that the snapshot preserved the manifest bytes.

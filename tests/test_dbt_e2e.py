@@ -19,7 +19,7 @@ DBT_PROJECT = Path(__file__).parent / "dbt_project"
 
 # Find dbt and dbt-plan executables in the same venv as pytest
 _VENV_BIN = Path(sys.executable).parent
-_DBT = str(_VENV_BIN / "dbt")
+_DBT = str(_VENV_BIN / ("dbt.exe" if os.name == "nt" else "dbt"))
 # Invoke dbt-plan as a module rather than via the console script. The script is
 # absent whenever the project itself is not installed, which would make these
 # tests skip with a message blaming dbt -- a broken environment disguised as an
@@ -65,19 +65,6 @@ def _dbt_plan(args: list[str], *, timeout: int = 30) -> subprocess.CompletedProc
         encoding="utf-8",
         timeout=timeout,
     )
-
-
-@pytest.fixture
-def dbt_project(tmp_path):
-    """Copy dbt project to tmp_path so each test has a clean copy."""
-    project = tmp_path / "dbt_project"
-    shutil.copytree(DBT_PROJECT, project)
-    # Clean any leftover artifacts
-    for d in ["target", ".dbt-plan", "logs"]:
-        p = project / d
-        if p.exists():
-            shutil.rmtree(p)
-    return project
 
 
 @pytest.mark.parametrize("model_path", ["./models", "models//"])
