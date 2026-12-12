@@ -19,6 +19,29 @@ def _present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
+def retained_backups(base: Path) -> list[Path]:
+    """Return sorted retained `.snapshot-backup-*` baseline paths next to `base`."""
+    parent = base.parent
+    if parent.is_symlink() or not parent.is_dir():
+        return []
+    try:
+        entries = sorted(parent.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    found: list[Path] = []
+    for entry in entries:
+        if (
+            entry.is_symlink()
+            or not entry.name.startswith(".snapshot-backup-")
+            or not entry.is_dir()
+        ):
+            continue
+        candidate = entry / base.name
+        if _present(candidate):
+            found.append(candidate)
+    return found
+
+
 def _cleanup(path: Path) -> None:
     """Do not hide a publication/recovery error with a cleanup error."""
     try:

@@ -1563,10 +1563,23 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # Validate paths
     if not base_dir.exists():
-        print(
-            f"Error: Base directory not found: {base_dir}. Run 'dbt-plan snapshot' first.",
-            file=sys.stderr,
-        )
+        from dbt_plan.snapshot_store import retained_backups
+
+        backups = retained_backups(base_dir)
+        if backups:
+            locations = ", ".join(str(path) for path in backups)
+            print(
+                f"Error: Base directory not found: {base_dir}. "
+                f"Found retained snapshot backup(s): {locations}. "
+                "Follow the manual recovery steps in docs/snapshot-recovery.md "
+                "before running 'dbt-plan snapshot' or 'dbt-plan check'.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"Error: Base directory not found: {base_dir}. Run 'dbt-plan snapshot' first.",
+                file=sys.stderr,
+            )
         return ERROR_EXIT_CODE
 
     # Integrity is an all-or-nothing boundary before reading baseline metadata
