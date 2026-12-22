@@ -60,7 +60,8 @@ warn and return 0 for these inputs; update CI callers using the
 ## Versioned models
 
 Select a version explicitly using its compiled SQL file stem, such as
-`fct_orders_v1` or `fct_orders_v2`. An unversioned family name (`fct_orders`) is
+`fct_orders_v1`, `fct_orders_v2`, or `orders_v1.5` for a fractional version.
+An unversioned family name (`fct_orders`) is
 not expanded to all versions. Use `fct_orders_v1,fct_orders_v2` to select both.
 
 If version 2 has `defined_in: orders_current`, both `orders_current` and
