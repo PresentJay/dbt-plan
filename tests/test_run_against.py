@@ -254,6 +254,44 @@ class TestThroughTheCommand:
         assert "Baseline: where this branch left main" in err
         assert "your last commit" not in err
 
+    @pytest.mark.parametrize("hidden_edit", [False, True])
+    def test_hidden_edit_is_checked_against_index_before_baseline_checkout(
+        self, repo, capsys, monkeypatch, hidden_edit
+    ):
+        from dbt_plan import cli
+
+        model = repo / "m.sql"
+        baseline = _git(repo, "show", "main:m.sql").stdout
+        current = model.read_text(encoding="utf-8")
+        _git(repo, "update-index", "--assume-unchanged", "m.sql")
+        if hidden_edit:
+            model.write_text(baseline, encoding="utf-8")
+            (repo / "staged.sql").write_text("SELECT 3 AS b\n", encoding="utf-8")
+            _git(repo, "add", "staged.sql")
+        flags = _git(repo, "ls-files", "-v").stdout
+        index = _git(repo, "ls-files", "--stage").stdout
+        snapshots = []
+        monkeypatch.setattr(
+            cli, "_do_snapshot", lambda args: snapshots.append(model.read_text(encoding="utf-8"))
+        )
+        monkeypatch.setattr(cli, "_do_check", lambda args: 0)
+        nested = repo / "nested"
+        nested.mkdir()
+        args = self._args(nested)
+        args.against = "main"
+
+        assert self._run(args) == (3 if hidden_edit else 0)
+        assert _head(repo) == "feature"
+        assert _git(repo, "ls-files", "--stage").stdout == index
+        assert _git(repo, "stash", "list").stdout == ""
+        assert model.read_text(encoding="utf-8") == (baseline if hidden_edit else current)
+        if hidden_edit:
+            assert snapshots == []
+            assert "assume-unchanged" in capsys.readouterr().err
+            assert _git(repo, "ls-files", "-v").stdout == flags
+        else:
+            assert snapshots == [baseline]
+
     def test_a_bad_ref_stops_before_touching_anything(self, repo, capsys):
         args = self._args(repo)
         args.against = "no_such_branch"

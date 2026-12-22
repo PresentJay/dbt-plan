@@ -11,6 +11,8 @@ code path through the `with` block that skips it.
 
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -73,6 +75,52 @@ def worktree_status(project_dir: Path) -> subprocess.CompletedProcess[str]:
     return _git(
         project_dir, "status", "--porcelain", "--untracked-files=normal", "--", *_STASH_PATHSPEC
     )
+
+
+def _check_assume_unchanged(project_dir: Path) -> None:
+    """Refuse hidden worktree changes before borrowing Git state."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-v", "--stage", "--full-name", "-z", "--", ":/"],
+        capture_output=True,
+        cwd=project_dir,
+    )
+    if listed.returncode != 0:
+        detail = listed.stderr.decode("utf-8", errors="replace").strip()
+        raise StashError(detail or "could not read the Git index")
+
+    # A lowercase h is assume-unchanged; s still denotes a skip-worktree entry.
+    flagged = [entry for entry in listed.stdout.split(b"\0") if entry.startswith(b"h ")]
+    if not flagged:
+        return
+    root = _git(project_dir, "rev-parse", "--show-cdup")
+    if root.returncode != 0:
+        raise StashError(root.stderr.strip() or "could not locate the Git worktree")
+    repo_dir = project_dir / root.stdout.rstrip("\n")
+    for entry in flagged:
+        metadata, _, path_bytes = entry.partition(b"\t")
+        _, mode, oid, _ = metadata.split()
+        if mode == b"160000":
+            continue  # A submodule entry records a commit instead of file contents.
+        path = os.fsdecode(path_bytes)
+        try:
+            file_mode = (repo_dir / path).lstat().st_mode
+        except OSError as exc:
+            raise StashError(f"could not inspect assume-unchanged file {path!r}: {exc}") from exc
+        if not (stat.S_ISREG(file_mode) or stat.S_ISLNK(file_mode)):
+            raise StashError(f"assume-unchanged path {path!r} is no longer a file")
+
+        # Git applies path attributes such as CRLF normalization when hashing a file.
+        working = _git(repo_dir, "hash-object", "--", path)
+        if working.returncode != 0:
+            raise StashError(
+                f"could not compare assume-unchanged file {path!r}: {working.stderr.strip()}"
+            )
+        if working.stdout.strip() != oid.decode("ascii"):
+            raise StashError(
+                f"assume-unchanged file {path!r} differs from the current Git index.\n"
+                "  To let Git see local edits, run from the repository root:\n"
+                "  git update-index --no-assume-unchanged -- <path>"
+            )
 
 
 def _check_pending_operation(project_dir: Path) -> None:
@@ -140,6 +188,7 @@ def clean_worktree(project_dir: Path, *, has_changes: bool) -> Iterator[StashSta
     to this operation; a no-op push must never consume the user's prior stash.
     """
     _check_pending_operation(project_dir)
+    _check_assume_unchanged(project_dir)
     state = StashState()
     if has_changes:
         # An ignored directory is already excluded by --include-untracked.

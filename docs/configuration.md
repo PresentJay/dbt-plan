@@ -84,6 +84,12 @@ dbt-plan run [--project-dir DIR] [--target-dir DIR] [--against REF]
 
 When compiled SQL is missing, the error message shows the actual target directory that was searched.
 
+Before stashing or checking out a baseline, `run` checks whether files marked
+`assume-unchanged` differ from the current Git index after Git applies its
+line-ending rules. If it finds a hidden edit, clear the flag on the edited path
+with `git update-index --no-assume-unchanged -- <path>` before retrying.
+This check leaves index flags and sparse checkout (`skip-worktree`) paths alone.
+
 ### `dbt-plan --version`
 
 ```bash

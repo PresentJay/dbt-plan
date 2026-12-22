@@ -204,7 +204,12 @@ def test_run_passes_resolved_policy_to_real_check(
     )
     if source != "file":
         monkeypatch.setenv("DBT_PLAN_FAIL_ON", policy if source == "env" else "invalid")
-    process = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+
+    def succeed(argv, **kwargs):
+        output = b"" if argv[:2] == ["git", "ls-files"] else ""
+        return subprocess.CompletedProcess(argv, 0, output, output)
+
+    process = Mock(side_effect=succeed)
     monkeypatch.setattr("subprocess.run", process)
     monkeypatch.setattr(cli, "_do_snapshot", Mock())
     check = Mock(wraps=cli._do_check)
@@ -235,7 +240,8 @@ def test_never_does_not_suppress_compile_failure(tmp_path, monkeypatch, failed_c
         if argv == ["dbt", "compile"]:
             calls += 1
             return subprocess.CompletedProcess(argv, int(calls == failed_compile), "", "failed")
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        output = b"" if argv[:2] == ["git", "ls-files"] else ""
+        return subprocess.CompletedProcess(argv, 0, output, output)
 
     monkeypatch.setattr("subprocess.run", process)
     monkeypatch.setattr(cli, "_do_snapshot", Mock())

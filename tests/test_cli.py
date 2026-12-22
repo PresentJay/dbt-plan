@@ -1709,6 +1709,8 @@ class TestRun:
                 return subprocess.CompletedProcess(
                     command, returncode=0, stdout=f"{tmp_path / '.git'}\n"
                 )
+            if command[:2] == ["git", "ls-files"]:
+                return subprocess.CompletedProcess(command, returncode=0, stdout=b"", stderr=b"")
             if command == ["dbt", "compile"]:
                 return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
             raise AssertionError(f"Unexpected subprocess command: {command}")

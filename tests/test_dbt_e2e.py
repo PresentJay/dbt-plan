@@ -1454,6 +1454,33 @@ def _real_run(project, *options):
 
 
 class TestRunWithRealCompile:
+    def test_hidden_local_drop_refuses_baseline_until_git_can_see_edit(self, run_project):
+        model = run_project / "models/orders.sql"
+        _run_git(run_project, "add", ".gitignore", ".dbt-plan.yml")
+        _run_git(run_project, "commit", "-qm", "Keep dbt-plan configuration")
+        _run_git(run_project, "update-index", "--assume-unchanged", "models/orders.sql")
+        model.write_text(_RUN_BASE_SQL.replace(", 2 as amount", ""), encoding="utf-8")
+        before = _run_project_state(run_project)
+        entries = _run_git(run_project, "ls-files", "-v", "--stage")
+        assert _run_git(run_project, "status", "--porcelain") == ""
+
+        refused = _real_run(run_project)
+        assert refused.returncode == 3, refused.stdout + refused.stderr
+        assert refused.stdout == ""
+        assert "assume-unchanged" in refused.stderr
+        assert "models/orders.sql" in refused.stderr
+        assert "Compiling baseline" not in refused.stderr
+        assert _run_project_state(run_project) == before
+        assert _run_git(run_project, "ls-files", "-v", "--stage") == entries
+        assert not (run_project / ".dbt-plan/base").exists()
+
+        _run_git(run_project, "update-index", "--no-assume-unchanged", "models/orders.sql")
+        visible = _run_project_state(run_project)
+        reported = _real_run(run_project)
+        assert reported.returncode == 1, reported.stdout + reported.stderr
+        assert json.loads(reported.stdout)["models"][0]["columns_removed"] == ["amount"]
+        assert _run_project_state(run_project) == visible
+
     def test_init_and_repeated_runs_preserve_work_and_report_column_drop(self, run_project):
         before = _run_project_state(run_project)
         first = _real_run(run_project)

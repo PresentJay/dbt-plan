@@ -289,7 +289,7 @@ class TestGitStashSafety:
         def side_effect(cmd, **kw):
             call_sequence.append(cmd)
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = "compile error"
             result.returncode = 0
 
@@ -346,7 +346,7 @@ class TestGitStashSafety:
         def side_effect(cmd, **kw):
             call_sequence.append(cmd if isinstance(cmd, list) else list(cmd))
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
 
@@ -386,7 +386,7 @@ class TestGitStashSafety:
 
         def side_effect(cmd, **kw):
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
 
@@ -439,7 +439,7 @@ class TestCompileFailureHandling:
 
         def side_effect(cmd, **kw):
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
 
@@ -497,7 +497,7 @@ class TestCompileFailureHandling:
         def side_effect(cmd, **kw):
             nonlocal compile_call
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
 
@@ -602,7 +602,8 @@ class TestShellInjectionSafety:
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
         git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
-        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
+        index = MagicMock(returncode=0, stdout=b"", stderr=b"")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, index, compile_result]
 
         _do_run(args)
 
@@ -633,7 +634,8 @@ class TestShellInjectionSafety:
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
         git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
-        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
+        index = MagicMock(returncode=0, stdout=b"", stderr=b"")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, index, compile_result]
 
         _do_run(args)
 
@@ -663,7 +665,8 @@ class TestShellInjectionSafety:
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
         git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
-        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
+        index = MagicMock(returncode=0, stdout=b"", stderr=b"")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, index, compile_result]
 
         _do_run(args)
 
@@ -700,7 +703,8 @@ class TestShellInjectionSafety:
         head.returncode = 0
         head.stdout = "a1b2c3d\n"
         git_dir = MagicMock(returncode=0, stdout=f"{tmp_path / '.git'}\n")
-        mock_run.side_effect = [version_result, git_status, head, git_dir, compile_result]
+        index = MagicMock(returncode=0, stdout=b"", stderr=b"")
+        mock_run.side_effect = [version_result, git_status, head, git_dir, index, compile_result]
 
         _do_run(args)
 
@@ -801,9 +805,13 @@ class TestFullRunStructure:
         project = tmp_path / "dbt project"
         args = _make_run_args(str(project), compile_command=f"{executable} compile")
         absolute = str(project / Path(executable))
-        result = MagicMock(returncode=0, stdout="", stderr="")
+
+        def process(cmd, **kwargs):
+            output = b"" if cmd[:2] == ["git", "ls-files"] else ""
+            return MagicMock(returncode=0, stdout=output, stderr=output)
+
         with (
-            patch("subprocess.run", return_value=result) as run,
+            patch("subprocess.run", side_effect=process) as run,
             patch("dbt_plan.cli._do_snapshot"),
             patch("dbt_plan.cli._do_check", return_value=0),
         ):
@@ -834,7 +842,7 @@ class TestFullRunStructure:
         def side_effect(cmd, **kw):
             call_sequence.append(cmd)
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
 
@@ -888,7 +896,7 @@ class TestFullRunStructure:
         def side_effect(cmd, **kw):
             call_sequence.append(cmd)
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
             return result
@@ -937,7 +945,7 @@ class TestStashPushFailureHalts:
         def side_effect(cmd, **kw):
             call_sequence.append(cmd)
             result = MagicMock()
-            result.stdout = ""
+            result.stdout = b"" if cmd[:2] == ["git", "ls-files"] else ""
             result.stderr = ""
             result.returncode = 0
 
