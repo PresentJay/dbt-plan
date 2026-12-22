@@ -1436,10 +1436,19 @@ def _run_project_state(project):
     )
 
 
-def _real_run(project):
+def _real_run(project, *options):
     command = shlex.join([_DBT, "compile", "--profiles-dir", ".", "--target-path", "target"])
     return _dbt_plan(
-        ["run", "--project-dir", str(project), "--compile-command", command, "--format", "json"],
+        [
+            "run",
+            "--project-dir",
+            str(project),
+            "--compile-command",
+            command,
+            "--format",
+            "json",
+            *options,
+        ],
         timeout=150,  # run invokes dbt twice, unlike the artifact-only commands
     )
 
@@ -1942,6 +1951,49 @@ def test_run_invalid_selection_restores_work_after_real_compile(run_project):
     assert result.stdout == ""
     assert "Error: --select" in result.stderr
     assert _run_project_state(run_project) == before
+
+
+def test_fractional_version_selection_after_real_compile(run_project):
+    project = run_project
+    models = project / "models"
+    stem = "orders_v1.5"
+    version = (models / "orders.sql").rename(models / f"{stem}.sql")
+    (models / "schema.yml").write_text(
+        "version: 2\nmodels:\n  - name: orders\n    latest_version: 1.5\n"
+        "    versions:\n      - v: 1.5\n",
+        encoding="utf-8",
+    )
+    numeric = models / "5.sql"
+    numeric.write_text(_RUN_BASE_SQL.replace("amount", "tax"), encoding="utf-8")
+    _run_git(project, "add", "-A")
+    _run_git(project, "commit", "-qm", "Add fractional version and numeric model")
+
+    narrowed = _RUN_BASE_SQL.replace(", 2 as amount", "")
+    version.write_text(narrowed, encoding="utf-8")
+    numeric.write_text(narrowed, encoding="utf-8")
+    before = _run_git(project, "status", "--porcelain")
+
+    run = _real_run(project, "--select", stem)
+    check = ["check", "--project-dir", str(project), "--format", "json", "--select"]
+    for result in (run, _dbt_plan([*check, stem])):
+        assert result.returncode == 1, result.stdout + result.stderr
+        reports = json.loads(result.stdout)["models"]
+        assert [(row["model_name"], row["columns_removed"]) for row in reports] == [
+            (stem, ["amount"])
+        ]
+    numeric_result = _dbt_plan([*check, "5"])
+    assert numeric_result.returncode == 1, numeric_result.stderr
+    reports = json.loads(numeric_result.stdout)["models"]
+    assert [(row["model_name"], row["columns_removed"]) for row in reports] == [("5", ["tax"])]
+
+    for result in (
+        _dbt_plan([*check, "orders_v1.50"]),
+        _real_run(project, "--select", "orders_v1.50"),
+    ):
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert result.stdout == ""
+        assert "unknown model(s): orders_v1.50" in result.stderr
+    assert _run_git(project, "status", "--porcelain") == before
 
 
 class TestPR200ReviewFixes:

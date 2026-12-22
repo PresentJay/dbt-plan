@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from dbt_plan.snapshot_layout import manifest_path_root
 
-_VERSION_TAIL = re.compile(r"^v[0-9]+$")
+_VERSION_TAIL = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _SNAPSHOT_GAP = re.compile(r"(?:\s+|\{#.*?#\})*", re.S)
 _SNAPSHOT_OPEN = re.compile(r"\{%\s*snapshot\s+([A-Za-z_]\w*)\s*%\}")
 _SNAPSHOT_CLOSE = re.compile(r"\{%\s*endsnapshot\s*%\}")
@@ -30,6 +30,7 @@ def model_key(node_id: str) -> str:
 
         model.p.fct_orders      -> fct_orders     -> fct_orders.sql
         model.p.fct_orders.v2   -> fct_orders_v2  -> fct_orders_v2.sql
+        model.p.orders.v1.5     -> orders_v1.5    -> orders_v1.5.sql
 
     Reading `v2` as the model name is what made a versioned model report as
     missing from the manifest and then go unanalysed entirely.
@@ -38,10 +39,10 @@ def model_key(node_id: str) -> str:
     node's own `path` for that reason and registers this as an alias, so the two
     spellings both resolve.
     """
-    parts = node_id.split(".")
-    if len(parts) >= 4 and _VERSION_TAIL.match(parts[-1]):
-        return f"{parts[-2]}_{parts[-1]}"
-    return parts[-1]
+    model_id, _, version = node_id.rpartition(".v")
+    if model_id.count(".") >= 2 and _VERSION_TAIL.fullmatch(version):
+        return f"{model_id.rsplit('.', 1)[-1]}_v{version}"
+    return node_id.rsplit(".", 1)[-1]
 
 
 @dataclass(frozen=True)

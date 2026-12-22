@@ -43,8 +43,19 @@ def _mock_config(compile_command: str = "dbt compile"):
     return cfg
 
 
-@pytest.mark.parametrize("selector", ["tag:nightly", "orders,tag:nightly"])
-def test_run_rejects_malformed_select_before_preparing_baseline(tmp_path, capsys, selector):
+@pytest.mark.parametrize(
+    ("selector", "invalid"),
+    [
+        ("tag:nightly", "tag:nightly"),
+        ("orders,tag:nightly", "tag:nightly"),
+        ("orders_v1..5", "orders_v1..5"),
+        ("other_package.orders_v1.5", "other_package.orders_v1.5"),
+        ("orders.v1.5", "orders.v1.5"),
+    ],
+)
+def test_run_rejects_malformed_select_before_preparing_baseline(
+    tmp_path, capsys, selector, invalid
+):
     baseline = tmp_path / ".dbt-plan" / "base"
     baseline.mkdir(parents=True)
     saved = {"provenance.json": b'{"baseline":"original"}\n', "orders.sql": b"select id, tax"}
@@ -59,7 +70,7 @@ def test_run_rejects_malformed_select_before_preparing_baseline(tmp_path, capsys
 
     output = capsys.readouterr()
     assert output.out == ""
-    assert "Error: --select does not support tag:nightly." in output.err
+    assert f"Error: --select does not support {invalid}." in output.err
     assert {path.name: path.read_bytes() for path in baseline.iterdir()} == saved
 
 

@@ -1401,12 +1401,30 @@ def _is_selection_name(name: str) -> bool:
     ``\\+?[\\w-]+\\+?`` pattern rejected the exact stem with exit 3. Accept
     word characters, hyphens, and combining marks. The name is matched
     exactly, never normalized, so an NFC stem and an NFD stem stay separate
-    models.
+    models. Dots are permitted in a fractional version suffix such as `_v1.5`.
     """
+    if "." in name:
+        name, _, version = name.rpartition("_v")
+        if not all(part.isascii() and part.isdecimal() for part in version.split(".")):
+            return False
     return bool(name) and all(
         char == "-" or char == "_" or char.isalnum() or unicodedata.category(char).startswith("M")
         for char in name
     )
+
+
+def _parse_selection(select_models: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """Validate selector syntax before resolving model names."""
+    terms: list[tuple[str, str]] = []
+    unsupported: list[str] = []
+    for term in select_models.split(","):
+        raw = term.strip()
+        name = raw.removeprefix("+").removesuffix("+")
+        if _is_selection_name(name):
+            terms.append((raw, name))
+        else:
+            unsupported.append(raw or "<empty>")
+    return terms, unsupported
 
 
 def _expand_selection(
@@ -1444,20 +1462,13 @@ def _expand_selection(
     current_aliases = aliases(node_ids)
     base_aliases = aliases(base_node_ids)
     current_stems = {node.name for node in node_ids.values()}
-    terms = [term.strip() for term in select_models.split(",")]
-    upstream = any(term.startswith("+") for term in terms)
+    terms, unsupported = _parse_selection(select_models)
+    upstream = any(term.startswith("+") for term, _ in terms)
     parents = _parent_graph(child_map) if upstream else {}
     base_parents = _parent_graph(base_child_map) if upstream else {}
 
     selected: set[str] = set()
-    unsupported: list[str] = []
-    for raw in terms:
-        core = raw[1:] if raw.startswith("+") else raw
-        core = core[:-1] if core.endswith("+") else core
-        if not _is_selection_name(core):
-            unsupported.append(raw or "<empty>")
-            continue
-        name = raw.strip("+")
+    for raw, name in terms:
         roots = current_aliases.get(name, set())
         base_roots = base_aliases.get(name, set())
         if not roots and not base_roots:
@@ -2994,7 +3005,7 @@ def _do_run(args: argparse.Namespace) -> int:
     if select is not None:
         # Validate syntax before running subprocesses or replacing the baseline.
         # Checks against compiled model names still happen in _do_check.
-        _, unsupported = _expand_selection(select, {}, {})
+        _, unsupported = _parse_selection(select)
         if unsupported:
             _report_unsupported_selection(unsupported)
             return ERROR_EXIT_CODE

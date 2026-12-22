@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_plan.cli import _expand_selection
+from dbt_plan.cli import _expand_selection, _parse_selection
 from dbt_plan.manifest import build_model_id_index
 
 # stg_orders -> dim_books -> rpt_top_books, and stg_orders -> fct_orders
@@ -214,5 +214,4 @@ class TestCombiningMarks:
         assert unsupported == []
 
     def test_run_syntax_check_accepts_a_combining_mark_term(self):
-        """`run` validates syntax with empty indexes before compiling."""
-        assert _expand_selection(self._NFD, {}, {}) == ({self._NFD}, [])
+        assert _parse_selection(self._NFD) == ([(self._NFD, self._NFD)], [])
