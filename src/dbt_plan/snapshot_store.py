@@ -27,13 +27,7 @@ def _cleanup(path: Path) -> None:
         print(f"Warning: snapshot cleanup failed; retained {path}: {exc}", file=sys.stderr)
 
 
-@contextmanager
-def staged_snapshot(project: Path, base: Path) -> Iterator[Path]:
-    """Yield an empty sibling directory and publish it after the caller fills it.
-
-    All writers/readers must be externally serialized. The backup container is
-    unique and private, so a failed rollback never overwrites another recovery copy.
-    """
+def _validated_snapshot_parent(project: Path, base: Path) -> Path:
     resolved_project = project.resolve()
     resolved_base = base.resolve()
     resolved_parent = base.parent.resolve()
@@ -48,6 +42,40 @@ def staged_snapshot(project: Path, base: Path) -> Iterator[Path]:
     # symlinks can be replaced without touching the file they point to.
     if base.is_symlink() and not base.is_file():
         raise ValueError("snapshot base directory must not be a directory or dangling symlink")
+    return resolved_parent
+
+
+def retained_backups(project: Path, base: Path) -> list[Path]:
+    """List possible recovery paths for the default baseline without opening them."""
+    if base.absolute() != (project / ".dbt-plan" / "base").absolute():
+        return []
+    try:
+        parent = _validated_snapshot_parent(project, base)
+        entries = sorted(parent.glob(".snapshot-backup-*"))
+    except (OSError, RuntimeError, ValueError):
+        return []
+
+    backups = []
+    for entry in entries:
+        candidate = entry / "base"
+        try:
+            if entry.is_symlink() or entry.resolve() != entry or not entry.is_dir():
+                continue
+            candidate.lstat()  # A retained relative symlink may be dangling until restored.
+        except (OSError, RuntimeError):
+            continue
+        backups.append(candidate)
+    return backups
+
+
+@contextmanager
+def staged_snapshot(project: Path, base: Path) -> Iterator[Path]:
+    """Yield an empty sibling directory and publish it after the caller fills it.
+
+    All writers/readers must be externally serialized. The backup container is
+    unique and private, so a failed rollback never overwrites another recovery copy.
+    """
+    _validated_snapshot_parent(project, base)
 
     stage: Path | None = None
     backup: Path | None = None

@@ -466,3 +466,49 @@ def test_restore_completed_before_interrupt_reports_absolute_path(tmp_path, monk
         _do_snapshot(args)
     assert str(base) in str(exc.value)
     assert contents(base) == before
+
+
+@pytest.mark.parametrize("layout", ["directory", "internal-link", "no-backup", "custom-base"])
+def test_check_missing_baseline_recovery(tmp_path, monkeypatch, capsys, layout):
+    args = setup_project(tmp_path)
+    parent = tmp_path / ".dbt-plan"
+    if layout == "internal-link":
+        storage = tmp_path / "storage"
+        storage.mkdir()
+        symlink(parent, storage, directory=True)
+
+    _do_snapshot(args)
+    if layout == "custom-base":
+        parent = parent.rename(tmp_path / "archive")
+    base = parent / "base"
+    retained = parent / (
+        ".snapshot-stage-unfinished" if layout == "no-backup" else ".snapshot-backup-interrupted"
+    )
+    retained.mkdir()
+    base.rename(retained / "base")
+    before = contents(parent)
+    capsys.readouterr()
+
+    argv = ["dbt-plan", "check", "--project-dir", str(tmp_path), "--format", "json"]
+    if layout == "custom-base":
+        argv += ["--base-dir", "archive/base"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Base directory not found" in captured.err
+    if layout in {"directory", "internal-link"}:
+        assert str((retained / "base").resolve()) in captured.err
+        assert (
+            "https://github.com/PresentJay/dbt-plan/blob/main/docs/snapshot-recovery.md"
+            "#when-rollback-fails" in captured.err
+        )
+        assert "Run 'dbt-plan snapshot' first." not in captured.err
+    else:
+        assert "Run 'dbt-plan snapshot' first." in captured.err
+        assert str(retained) not in captured.err
+    assert not base.exists()
+    assert contents(parent) == before
