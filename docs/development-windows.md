@@ -275,9 +275,9 @@ SKIPPED [1] tests\test_compiled_fixture.py:106: fixture regeneration needs dbt-c
 With the integration versions installed in your Windows virtual environment, run:
 
 ~~~powershell
-python -m pip install -e ".[test]" dbt-core==1.11.7 dbt-duckdb==1.10.1
+.\.venv\Scripts\python.exe -m pip install -e ".[test]" dbt-core==1.11.7 dbt-duckdb==1.10.1
 $env:DBT_PLAN_WINDOWS_SMOKE = "1"
-python -m pytest -q tests/test_native_windows_dbt.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_native_windows_dbt.py
 ~~~
 
 The test compiles the fixture under a nested model path using DuckDB, checks the
