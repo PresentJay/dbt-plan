@@ -15,6 +15,25 @@ SQLGlot does not necessarily implement the adapter's full SQL grammar. Parsing
 success alone does not validate warehouse semantics. A parse failure requires
 review, and changing dialect to suppress a warning is not evidence of safety.
 
+### Keep a DuckDB column name when editing a cast
+
+Both queries below return the value `1`. Run them in an in-memory DuckDB
+1.5.1 database and compare their output column names:
+
+```sql
+-- Output column: CAST(book_id AS INTEGER)
+SELECT CAST(book_id AS INTEGER) FROM (VALUES (1)) AS books(book_id);
+
+-- Output column: book_id
+SELECT CAST(book_id AS INTEGER) AS book_id FROM (VALUES (1)) AS books(book_id);
+```
+
+DuckDB uses the expression as the column name when the cast has no alias.
+If an existing incremental table has a `book_id` column and uses
+`on_schema_change='sync_all_columns'`, removing the alias can cause dbt to
+drop that column when it synchronizes the schema. Keep `AS book_id` when
+editing the cast so downstream queries can still refer to the same name.
+
 ## dbt Mesh and external consumers
 
 Cascade analysis walks dependencies in the supplied manifests. A separate dbt
