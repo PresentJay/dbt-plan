@@ -420,10 +420,9 @@ class TestRunJsonStdoutIsPureJson:
 
         from dbt_plan.config import Config
 
-        noop = MagicMock(returncode=0, stdout="", stderr="")
-
-        def _everything_succeeds(*args, **kwargs):
-            return noop
+        def _everything_succeeds(cmd, **kwargs):
+            output = b"" if cmd[:2] == ["git", "ls-files"] else ""
+            return MagicMock(returncode=0, stdout=output, stderr=output)
 
         project = self._project(tmp_path)
         args = argparse.Namespace(
@@ -571,3 +570,43 @@ class TestBorrowPreservesGitState:
             assert not state.stashed
         assert _git(repo, "stash", "list", "--format=%H").stdout == before
         assert (repo / "model.sql").read_text(encoding="utf-8") == "SELECT 1 AS a\n"
+
+
+def test_run_accepts_normalized_files_that_match_the_staged_index(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    model = repo / "model.sql"
+    clean = repo / "clean.sql"
+    sparse = repo / "sparse.sql"
+    (repo / ".gitattributes").write_text("*.sql text eol=crlf\n", encoding="utf-8")
+    clean.write_bytes(b"SELECT 1 AS clean\r\n")
+    sparse.write_bytes(b"SELECT 1 AS sparse\r\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "Declare CRLF checkout")
+    staged = b"SELECT 2 AS staged\r\n"
+    model.write_bytes(staged)
+    _git(repo, "add", "model.sql")
+    _git(repo, "update-index", "--assume-unchanged", "model.sql", "clean.sql", "sparse.sql")
+    _git(repo, "update-index", "--skip-worktree", "sparse.sql")
+    sparse.unlink()
+    head = _git(repo, "rev-parse", "HEAD").stdout
+    index = _git(repo, "ls-files", "--stage").stdout
+    assert _git(repo, "status", "--porcelain").stdout == "M  model.sql\n"
+    assert _git(repo, "ls-files", "-v", "sparse.sql").stdout == "s sparse.sql\n"
+
+    with (
+        patch("dbt_plan.cli._do_snapshot") as snapshot,
+        patch("dbt_plan.cli._do_check", return_value=0),
+    ):
+        assert _run(_args(repo, "git --version")) == 0, capsys.readouterr().err
+        snapshot.assert_called_once()
+
+    assert _git(repo, "rev-parse", "HEAD").stdout == head
+    assert _git(repo, "ls-files", "--stage").stdout == index
+    assert _git(repo, "status", "--porcelain").stdout == "M  model.sql\n"
+    assert _git(repo, "stash", "list").stdout == ""
+    assert model.read_bytes() == staged
+    assert clean.read_bytes() == b"SELECT 1 AS clean\r\n"
+    assert not sparse.exists()
+    assert _git(repo, "ls-files", "-v", "clean.sql", "sparse.sql").stdout == (
+        "h clean.sql\ns sparse.sql\n"
+    )
