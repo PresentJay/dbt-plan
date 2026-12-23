@@ -223,7 +223,9 @@ def test_unicode_paths_and_all_regular_compiled_sql(project, capsys):
     ],
 )
 @pytest.mark.parametrize("outside", [False, True])
-def test_symlinks_fail_closed_without_reading_targets(project, capsys, monkeypatch, name, outside):
+def test_symlinks_fail_closed_without_reading_targets(
+    project, capsys, monkeypatch, make_symlink, name, outside
+):
     import shutil
 
     path = base(project) / name
@@ -236,7 +238,7 @@ def test_symlinks_fail_closed_without_reading_targets(project, capsys, monkeypat
         else:
             target.write_bytes(path.read_bytes())
             path.unlink()
-    path.symlink_to(target, target_is_directory=directory)
+    make_symlink(path, target, target_is_directory=directory)
     original = Path.open
 
     def guarded(p, *args, **kwargs):
@@ -363,11 +365,11 @@ def test_drop_in_model_with_case_variant_sql_suffix(tmp_path, capsys, suffix):
     assert report["models"][0]["columns_removed"] == ["amount"]
 
 
-def test_symlink_snapshot_root_refused(project, capsys):
+def test_symlink_snapshot_root_refused(project, capsys, make_symlink):
     root = base(project)
     outside = project / "elsewhere"
     root.rename(outside)
-    root.symlink_to(outside, target_is_directory=True)
+    make_symlink(root, outside, target_is_directory=True)
     refused(project, capsys)
 
 

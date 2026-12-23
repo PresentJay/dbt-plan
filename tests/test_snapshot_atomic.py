@@ -246,16 +246,11 @@ def test_early_layout_error_preserves_baseline(tmp_path, monkeypatch, capsys, in
     assert "Snapshot saved" not in capsys.readouterr().err
 
 
-def symlink(path, target, *, directory=False):
-    try:
-        path.symlink_to(target, target_is_directory=directory)
-    except (OSError, NotImplementedError) as exc:
-        pytest.skip(f"symlinks unavailable: {exc}")
-
-
 @pytest.mark.parametrize("where", ["base", "parent"])
 @pytest.mark.parametrize("target_kind", ["outside", "dangling", "project"])
-def test_destination_symlink_escape_refused(tmp_path, monkeypatch, capsys, where, target_kind):
+def test_destination_symlink_escape_refused(
+    tmp_path, monkeypatch, capsys, make_symlink, where, target_kind
+):
     project = tmp_path / "project"
     setup_project(project)
     outside = tmp_path / "outside"
@@ -265,7 +260,7 @@ def test_destination_symlink_escape_refused(tmp_path, monkeypatch, capsys, where
     parent = project / ".dbt-plan"
     if where == "base":
         parent.mkdir()
-    symlink(parent / "base" if where == "base" else parent, target, directory=True)
+    make_symlink(parent / "base" if where == "base" else parent, target, target_is_directory=True)
     monkeypatch.setattr(sys, "argv", ["dbt-plan", "snapshot", "--project-dir", str(project)])
     with pytest.raises(SystemExit) as exc:
         main()
@@ -277,7 +272,9 @@ def test_destination_symlink_escape_refused(tmp_path, monkeypatch, capsys, where
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_compiled_symlinks_are_rejected_before_publication_without_following(tmp_path, existing):
+def test_compiled_symlinks_are_rejected_before_publication_without_following(
+    tmp_path, make_symlink, existing
+):
     project = tmp_path / "project"
     args = setup_project(project)
     base = project / ".dbt-plan/base"
@@ -289,8 +286,8 @@ def test_compiled_symlinks_are_rejected_before_publication_without_following(tmp
     outside.mkdir()
     (outside / "secret.sql").write_text("outside bytes")
     models = project / "target/compiled/shop/models"
-    symlink(models / "external", outside, directory=True)
-    symlink(models / "missing.sql", tmp_path / "absent.sql")
+    make_symlink(models / "external", outside, target_is_directory=True)
+    make_symlink(models / "missing.sql", tmp_path / "absent.sql")
     with pytest.raises(SystemExit) as exc:
         _do_snapshot(args)
     assert exc.value.code == 3
@@ -304,14 +301,14 @@ def test_compiled_symlinks_are_rejected_before_publication_without_following(tmp
 
 
 @pytest.mark.parametrize("linked", [False, True])
-def test_file_baseline_rollback(tmp_path, monkeypatch, linked):
+def test_file_baseline_rollback(tmp_path, monkeypatch, make_symlink, linked):
     args = setup_project(tmp_path)
     base = tmp_path / ".dbt-plan/base"
     base.parent.mkdir()
     original_file = tmp_path / "old.txt"
     original_file.write_bytes(b"old baseline")
     if linked:
-        symlink(base, Path("../old.txt"))
+        make_symlink(base, Path("../old.txt"))
     else:
         base.write_bytes(b"old baseline")
     original = Path.rename
@@ -412,7 +409,7 @@ def test_post_commit_cleanup_failure_keeps_new_baseline(tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize("dangling", [False, True])
-def test_internal_directory_or_dangling_base_symlink_refused(tmp_path, dangling):
+def test_internal_directory_or_dangling_base_symlink_refused(tmp_path, make_symlink, dangling):
     args = setup_project(tmp_path)
     base = tmp_path / ".dbt-plan/base"
     base.parent.mkdir()
@@ -420,7 +417,7 @@ def test_internal_directory_or_dangling_base_symlink_refused(tmp_path, dangling)
     if not dangling:
         target.mkdir()
         (target / "keep").write_bytes(b"keep")
-    symlink(base, target, directory=True)
+    make_symlink(base, target, target_is_directory=True)
     with pytest.raises(SystemExit) as exc:
         _do_snapshot(args)
     assert exc.value.code == 3
@@ -429,12 +426,12 @@ def test_internal_directory_or_dangling_base_symlink_refused(tmp_path, dangling)
         assert (target / "keep").read_bytes() == b"keep"
 
 
-def test_relative_project_and_internal_parent_symlink(tmp_path, monkeypatch):
+def test_relative_project_and_internal_parent_symlink(tmp_path, monkeypatch, make_symlink):
     project = tmp_path / "project"
     setup_project(project)
     storage = project / "storage"
     storage.mkdir()
-    symlink(project / ".dbt-plan", storage, directory=True)
+    make_symlink(project / ".dbt-plan", storage, target_is_directory=True)
     monkeypatch.chdir(tmp_path)
     args = argparse.Namespace(project_dir="project", target_dir="target")
     _do_snapshot(args)

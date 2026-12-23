@@ -318,7 +318,9 @@ class TestMaxCascadeLines:
     ("command", "message"),
     [("check", "Could not read configuration"), ("init", "Config already exists")],
 )
-def test_dangling_project_config_link_is_an_error(tmp_path, capsys, command, message):
+def test_dangling_project_config_link_is_an_error(
+    tmp_path, capsys, make_symlink, command, message
+):
     manifest = {"nodes": {"model.p.orders": {"name": "orders", "config": {}}}}
     sql = {"orders": "select 1 as id"}
     project = _make_project(
@@ -326,10 +328,7 @@ def test_dangling_project_config_link_is_an_error(tmp_path, capsys, command, mes
     )
     destination = tmp_path / "shared settings.yml"
     link = project / ".dbt-plan.yml"
-    try:
-        link.symlink_to(destination)
-    except (OSError, NotImplementedError) as exc:
-        pytest.skip(f"symbolic links unavailable: {exc}")
+    make_symlink(link, destination)
 
     with (
         patch("sys.argv", ["dbt-plan", command, "--project-dir", str(project)]),
@@ -346,7 +345,7 @@ def test_dangling_project_config_link_is_an_error(tmp_path, capsys, command, mes
 
 
 class TestSnapshotPathValidation:
-    def test_snapshot_rejects_base_dir_escaping_project(self, tmp_path, capsys):
+    def test_snapshot_rejects_base_dir_escaping_project(self, tmp_path, capsys, make_symlink):
         """Snapshot aborts if base_dir resolves outside project directory."""
         project_dir = tmp_path / "project"
         project_dir.mkdir()
@@ -361,7 +360,7 @@ class TestSnapshotPathValidation:
         escape_target.mkdir()
         base_dir = project_dir / ".dbt-plan" / "base"
         base_dir.parent.mkdir(parents=True, exist_ok=True)
-        base_dir.symlink_to(escape_target)
+        make_symlink(base_dir, escape_target, target_is_directory=True)
 
         args = _make_snapshot_args(project_dir)
         with pytest.raises(SystemExit) as exc_info:
@@ -369,7 +368,7 @@ class TestSnapshotPathValidation:
         assert exc_info.value.code == 3
         assert "snapshot base directory escapes project directory" in capsys.readouterr().err
 
-    def test_snapshot_rejects_base_dir_resolving_to_project(self, tmp_path):
+    def test_snapshot_rejects_base_dir_resolving_to_project(self, tmp_path, make_symlink):
         """Snapshot must not delete the project when base_dir resolves to it."""
         project_dir = tmp_path / "project"
         project_dir.mkdir()
@@ -380,7 +379,7 @@ class TestSnapshotPathValidation:
 
         base_dir = project_dir / ".dbt-plan" / "base"
         base_dir.parent.mkdir(parents=True, exist_ok=True)
-        base_dir.symlink_to(project_dir, target_is_directory=True)
+        make_symlink(base_dir, project_dir, target_is_directory=True)
 
         args = _make_snapshot_args(project_dir)
         with pytest.raises(SystemExit) as exc_info:

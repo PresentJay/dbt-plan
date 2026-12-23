@@ -419,7 +419,7 @@ class TestMutation10_RemoveSymlinkCheck:
     creates a symlink and verifies it is excluded from results.
     """
 
-    def test_symlinks_must_be_skipped(self, tmp_path):
+    def test_symlinks_must_be_skipped(self, tmp_path, make_symlink):
         """Symlinked .sql files must be excluded from diff results."""
         base = tmp_path / "base"
         base.mkdir()
@@ -431,7 +431,7 @@ class TestMutation10_RemoveSymlinkCheck:
 
         external = tmp_path / "external.txt"
         external.write_text("not sql")
-        (current / "sneaky.sql").symlink_to(external)
+        make_symlink(current / "sneaky.sql", external)
 
         result = diff_compiled_dirs(base, current)
         names = [d.model_name for d in result]
