@@ -1441,6 +1441,32 @@ def _real_run(project, *options):
 
 
 class TestRunWithRealCompile:
+    def test_repeated_run_after_model_path_move_still_reports_drop(self, run_project):
+        project = run_project
+        _run_git(project, "checkout", "-qb", "move-model")
+        (project / "models").rename(project / "transforms")
+        with (project / "dbt_project.yml").open("a", encoding="utf-8") as config:
+            config.write('model-paths: ["transforms"]\n')
+        (project / "transforms/orders.sql").write_text(
+            _RUN_BASE_SQL.replace(", 2 as amount", ""), encoding="utf-8"
+        )
+        _run_git(project, "add", "-A")
+        _run_git(project, "commit", "-qm", "Move model and remove amount")
+        head = _run_git(project, "rev-parse", "HEAD")
+        target = project / "target/compiled/run_project"
+        baseline = project / ".dbt-plan/base/compiled"
+
+        for attempt in (1, 2):
+            result = _real_run(project, "--against", "main", "--fail-on", "destructive")
+            assert result.returncode == 1, (attempt, result.stdout, result.stderr)
+            report = json.loads(result.stdout)
+            assert report["models"][0]["columns_removed"] == ["amount"]
+            assert any(f["rule_code"] == "ddl.drop_column" for f in report["findings"])
+            assert "amount" in (baseline / "models/orders.sql").read_text()
+            assert not (baseline / "transforms/orders.sql").exists()
+            assert (target / "transforms/orders.sql").is_file()
+            assert _run_git(project, "rev-parse", "HEAD") == head
+
     def test_hidden_local_drop_refuses_baseline_until_git_can_see_edit(self, run_project):
         model = run_project / "models/orders.sql"
         _run_git(run_project, "add", ".gitignore", ".dbt-plan.yml")

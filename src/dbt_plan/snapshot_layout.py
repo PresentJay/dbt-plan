@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NamedTuple
 
-from dbt_plan.diff import SQL_FILE_GLOB
+from dbt_plan.diff import SQL_FILE_GLOB, iter_model_sql
 
 LAYOUT_VERSION = 1
 
@@ -23,6 +24,13 @@ class SnapshotLayoutError(ValueError):
     def __init__(self, problem: str):
         self.problem = problem
         super().__init__(f"{problem}. Run 'dbt-plan snapshot' again to recreate the baseline.")
+
+
+class MisplacedSnapshotSQLError(SnapshotLayoutError):
+    def __init__(self, paths: list[Path], model_dirs: tuple[str, ...] | None):
+        self.paths = paths
+        self.model_dirs = model_dirs
+        super().__init__(f"Snapshot layout_version 1 has misplaced SQL: {paths[0]}")
 
 
 def _error(message: str) -> SnapshotLayoutError:
@@ -114,11 +122,38 @@ def read_snapshot_layout(
     for name in sorted(required_model_dirs):
         if not (root / name).is_dir():
             raise _error(f"Snapshot layout_version 1 is missing model directory: {name}")
+    allowed_dirs = set(dirs or ()) | non_model_dirs
+    misplaced = []
     for sql in root.rglob(SQL_FILE_GLOB):
-        parts = sql.relative_to(root).parts
-        if len(parts) < 2 or (
-            manifest_readable and parts[0] not in {*(dirs or ()), *non_model_dirs}
-        ):
-            raise _error(f"Snapshot layout_version 1 has misplaced SQL: {sql.relative_to(root)}")
+        relative = sql.relative_to(root)
+        parts = relative.parts
+        if len(parts) < 2 or (manifest_readable and parts[0] not in allowed_dirs):
+            misplaced.append(relative)
+    if misplaced:
+        raise MisplacedSnapshotSQLError(misplaced, dirs)
     provenance["layout_status"] = "versioned"
     return SnapshotLayout(root, dirs, provenance)
+
+
+def discard_staged_model_leftovers(
+    root: Path, error: MisplacedSnapshotSQLError, manifest: dict, model_ids: Iterable[str]
+) -> bool:
+    """Remove misplaced model SQL from staging only when each model has its declared copy."""
+    declared: dict[str, set[Path]] = {}
+    for node_id in model_ids:
+        node = manifest["nodes"][node_id]
+        source = node.get("original_file_path")
+        if node.get("language") != "python" and isinstance(source, str) and source:
+            path = Path(source)
+            declared.setdefault(path.stem, set()).add(path)
+
+    scannable = {sql.relative_to(root) for sql in iter_model_sql(root)}
+    current = {path for path in scannable if path.parts[0] in (error.model_dirs or ())}
+    if not all(
+        path in scannable and path.stem in declared and declared[path.stem] <= current
+        for path in error.paths
+    ):
+        return False
+    for path in error.paths:
+        (root / path).unlink()
+    return True
