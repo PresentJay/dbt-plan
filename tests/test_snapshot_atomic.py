@@ -466,13 +466,13 @@ def test_restore_completed_before_interrupt_reports_absolute_path(tmp_path, monk
 
 
 @pytest.mark.parametrize("layout", ["directory", "internal-link", "no-backup", "custom-base"])
-def test_check_missing_baseline_recovery(tmp_path, monkeypatch, capsys, layout):
+def test_check_missing_baseline_recovery(tmp_path, monkeypatch, capsys, make_symlink, layout):
     args = setup_project(tmp_path)
     parent = tmp_path / ".dbt-plan"
     if layout == "internal-link":
         storage = tmp_path / "storage"
         storage.mkdir()
-        symlink(parent, storage, directory=True)
+        make_symlink(parent, storage, target_is_directory=True)
 
     _do_snapshot(args)
     if layout == "custom-base":
