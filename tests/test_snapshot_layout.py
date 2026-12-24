@@ -42,6 +42,42 @@ def baseline_bytes(project):
     return {p.relative_to(base): p.read_bytes() for p in base.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("candidate", [None, "schema.yml", "schema.yaml", "nested"])
+def test_snapshot_preserves_baseline_without_declared_replacement(project, candidate):
+    before = baseline_bytes(project)
+    root = project / "target/compiled/my_project"
+    expected = root / "models/orders.sql"
+    stale = root / "old/orders.sql"
+    stale.parent.mkdir()
+    expected.rename(stale)
+    if candidate:
+        lookalike = expected.parent / candidate / expected.name
+        lookalike.parent.mkdir()
+        shutil.copyfile(stale, lookalike)
+
+    result = _dbt_plan(["snapshot", "--project-dir", str(project)])
+    assert result.returncode == 3, result.stderr
+    assert "misplaced SQL" in result.stderr
+    assert "fresh target directory" in result.stderr
+    assert "Snapshot saved" not in result.stderr
+    assert baseline_bytes(project) == before
+    assert list((project / ".dbt-plan").iterdir()) == [project / ".dbt-plan/base"]
+    assert stale.read_bytes() == before[Path("compiled/models/orders.sql")]
+    if candidate:
+        assert lookalike.read_bytes() == stale.read_bytes()
+        lookalike.unlink()
+
+    expected.write_text("select 1 as id")
+    result = _dbt_plan(
+        ["check", "--project-dir", str(project), "--format", "json", "--fail-on", "destructive"]
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report.get("baseline_problem") is None
+    assert report["models"][0]["columns_removed"] == ["title"]
+    assert any(f["rule_code"] == "ddl.drop_column" for f in report["findings"])
+
+
 @pytest.mark.parametrize("windows_side", ["baseline", "current", "both"])
 def test_windows_manifest_paths_work_across_snapshots(tmp_path, capsys, windows_side):
     manifest = _minimal_manifest(

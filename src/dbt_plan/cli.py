@@ -441,7 +441,12 @@ def _do_snapshot(args: argparse.Namespace) -> None:
     """Save current compiled state as baseline (compiled SQL + manifest)."""
     from dbt_plan.diff import iter_model_sql
     from dbt_plan.manifest import build_model_id_index, normalize_manifest_paths
-    from dbt_plan.snapshot_layout import LAYOUT_VERSION, read_snapshot_layout
+    from dbt_plan.snapshot_layout import (
+        LAYOUT_VERSION,
+        MisplacedSnapshotSQLError,
+        discard_staged_model_leftovers,
+        read_snapshot_layout,
+    )
     from dbt_plan.snapshot_store import staged_snapshot
 
     project_dir = Path(args.project_dir)
@@ -513,11 +518,17 @@ def _do_snapshot(args: argparse.Namespace) -> None:
                 encoding="utf-8",
             )
             _, staged_model_dirs = _manifest_layout(stage)
-            layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
             normalize_manifest_paths(manifest)
+            models = build_model_id_index(manifest)
+            try:
+                layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
+            except MisplacedSnapshotSQLError as e:
+                if not discard_staged_model_leftovers(compiled_dest, e, manifest, models):
+                    raise
+                layout = read_snapshot_layout(stage, found.model_dirs, staged_model_dirs)
             stale = _mismatched_baseline_models(
                 manifest,
-                build_model_id_index(manifest),
+                models,
                 {f.stem: f for f in iter_model_sql(layout.root, layout.model_dirs)},
                 _compilation_results(manifest_src, manifest, target_dir),
             )
@@ -533,6 +544,11 @@ def _do_snapshot(args: argparse.Namespace) -> None:
             "then run 'dbt-plan snapshot'.",
             file=sys.stderr,
         )
+        if isinstance(e, MisplacedSnapshotSQLError):
+            print(
+                "  If misplaced SQL remains, compile into a fresh target directory.",
+                file=sys.stderr,
+            )
         sys.exit(ERROR_EXIT_CODE)
     print(f"Snapshot saved to {base_dir}", file=sys.stderr)
 
