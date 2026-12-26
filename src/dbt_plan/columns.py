@@ -640,12 +640,14 @@ def _inline_literal_projection(
     return select, outputs, reads
 
 
-def unchanged_inline_ephemeral_reads(base_sql: str, current_sql: str) -> list[str] | None:
-    """Prove the same direct DuckDB reads and types across two dbt-inlined queries.
+def compare_inline_ephemeral_reads(
+    base_sql: str, current_sql: str
+) -> tuple[list[str] | None, list[str]]:
+    """Return proven unchanged reads and selected columns whose explicit types changed.
 
     The caller verifies that the only CTE in each query represents the same
-    ephemeral model. Matching literal expressions (including scalar casts)
-    make the selected types independent of any external schema.
+    ephemeral model. Matching literal expressions prove unchanged reads. Two
+    scalar casts also let us compare types without knowing the literal's type.
     """
     try:
         base = _inline_literal_projection(base_sql)
@@ -653,15 +655,22 @@ def unchanged_inline_ephemeral_reads(base_sql: str, current_sql: str) -> list[st
         if base is not None and current is not None:
             old_select, old_outputs, _ = base
             select, outputs, reads = current
-            if (
-                old_select == select
-                and reads
-                and all(old_outputs.get(name) == outputs[name] for name in reads)
-            ):
-                return sorted(set(reads))
+            if old_select == select and reads:
+                reads = sorted(set(reads))
+                changed_types = []
+                for name in reads:
+                    old_value, value = old_outputs[name].this, outputs[name].this
+                    if (
+                        isinstance(old_value, exp.Cast)
+                        and isinstance(value, exp.Cast)
+                        and old_value.to.sql(dialect="duckdb") != value.to.sql(dialect="duckdb")
+                    ):
+                        changed_types.append(name)
+                unchanged = all(old_outputs[name] == outputs[name] for name in reads)
+                return reads if unchanged else None, changed_types
     except (sqlglot.errors.SqlglotError, ValueError, RecursionError):
-        return None
-    return None
+        return None, []
+    return None, []
 
 
 def _nearest_source(scope, alias):
