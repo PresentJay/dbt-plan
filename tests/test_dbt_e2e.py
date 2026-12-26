@@ -1834,6 +1834,115 @@ class TestAudit24RulesAgainstRealDbt:
         assert built.returncode == 0, built.stdout + built.stderr
         assert _fct_orders_columns(rule_project) == ["order_id"]
 
+    @pytest.mark.parametrize(
+        "projection,where,base_columns,current_columns,dbt_error,exit_code",
+        [
+            pytest.param(
+                "id",
+                "",
+                "cast(1 as integer) as id, 2 as amount",
+                "cast(1 as integer) as id",
+                None,
+                0,
+                id="unused-drop",
+            ),
+            pytest.param(
+                "id",
+                "",
+                "1 as id, 2 as amount",
+                "1 as id",
+                None,
+                0,
+                id="literal-drop",
+            ),
+            pytest.param(
+                "id",
+                "",
+                "cast(1 as integer) as id",
+                "cast(1 as integer) as id, 'extra' as note",
+                None,
+                0,
+                id="unused-addition",
+            ),
+            pytest.param(
+                "*",
+                "",
+                "1 as id, 2 as amount",
+                "1 as id",
+                "schemas on this incremental model are out of sync",
+                2,
+                id="star-drop",
+            ),
+            pytest.param(
+                "id",
+                " where amount > 0",
+                "1 as id, 2 as amount",
+                "1 as id",
+                'Referenced column "amount" not found',
+                1,
+                id="filter-drop",
+            ),
+            pytest.param(
+                "id",
+                "",
+                "cast(1 as integer) as id",
+                "cast(1 as varchar) as id, 'extra' as note",
+                "New column types: [{'column_name': 'id'",
+                2,
+                id="type-and-addition",
+            ),
+            pytest.param(
+                "id",
+                "",
+                "current_timestamp as id, 2 as amount",
+                "current_timestamp as id",
+                None,
+                2,
+                id="unproven-type",
+            ),
+        ],
+    )
+    def test_ephemeral_fail_child_on_existing_target(
+        self, rule_project, projection, where, base_columns, current_columns, dbt_error, exit_code
+    ):
+        stage = rule_project / "models/stg_orders.sql"
+        config = "{{ config(materialized='ephemeral') }}\n"
+        stage.write_text(config + f"select {base_columns}\n", encoding="utf-8")
+        (rule_project / "models/fct_orders.sql").write_text(
+            "{{ config(materialized='incremental', on_schema_change='fail') }}\n"
+            f"select {projection} from {{{{ ref('stg_orders') }}}}{where}\n",
+            encoding="utf-8",
+        )
+        self._snapshot_built(rule_project)
+        stage.write_text(config + f"select {current_columns}\n", encoding="utf-8")
+        _dbt_compile(rule_project)
+        result = _dbt_plan(
+            [
+                "check",
+                "--project-dir",
+                str(rule_project),
+                "--format",
+                "json",
+                "--fail-on",
+                "warning",
+            ]
+        )
+        built = _dbt_run(rule_project)
+        if dbt_error:
+            assert built.returncode != 0 and dbt_error in built.stdout, built.stdout + built.stderr
+        else:
+            assert built.returncode == 0, built.stdout + built.stderr
+
+        assert result.returncode == exit_code, result.stdout + result.stderr
+        report = json.loads(result.stdout)
+        findings = {f["rule_code"] for f in report["findings"] if f["severity"] != "safe"}
+        if exit_code == 0:
+            assert not findings
+        elif where:
+            assert "cascade.broken_ref" in findings
+        else:
+            assert "cascade.build_failure" in findings
+
     def test_materialization_change_is_reported_and_executed(self, rule_project):
         model = rule_project / "models/fct_orders.sql"
         model.write_text(

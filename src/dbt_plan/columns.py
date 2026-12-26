@@ -575,6 +575,95 @@ def extract_cast_types(
     return {name: cast for name, cast in resolved if cast}
 
 
+def _has_other_args(expression: exp.Expression, *allowed: str) -> bool:
+    return any(value is not None for key, value in expression.args.items() if key not in allowed)
+
+
+def _inline_literal_projection(
+    sql: str,
+) -> tuple[exp.Select, dict[str, exp.Alias], list[str]] | None:
+    """Split a DuckDB SELECT of named CTE columns from its literal input."""
+    statements = sqlglot.parse(sql.lstrip("\ufeff"), dialect="duckdb")
+    if len(statements) != 1:
+        return None
+    select = statements[0]
+    if not isinstance(select, exp.Select) or _has_other_args(
+        select, "expressions", "from", "from_", "with", "with_"
+    ):
+        return None
+    with_ = select.args.get("with_") or select.args.get("with")
+    source = _sole_source(select)
+    if (
+        not isinstance(source, exp.Table)
+        or not isinstance(source.this, exp.Identifier)
+        or _has_other_args(source, "this", "alias")
+        or source.alias_column_names
+        or with_ is None
+        or with_.args.get("recursive")
+        or len(with_.expressions) != 1
+    ):
+        return None
+    cte = with_.expressions[0]
+    if (
+        source.name.lower() != cte.alias.lower()
+        or cte.alias_column_names
+        or not isinstance(cte.this, exp.Select)
+        or _has_other_args(cte.this, "expressions")
+    ):
+        return None
+    outputs: dict[str, exp.Alias] = {}
+    for expression in cte.this.expressions:
+        if not isinstance(expression, exp.Alias):
+            return None
+        name = expression.alias.lower()
+        value = expression.this
+        if isinstance(value, exp.Cast) and type_family(
+            value.to.sql(dialect="duckdb"), dialect="duckdb"
+        ):
+            value = value.this
+        if not name or name in outputs or not isinstance(value, exp.Literal | exp.Boolean):
+            return None
+        outputs[name] = expression
+
+    reads = []
+    for column in select.expressions:
+        if (
+            not isinstance(column, exp.Column)
+            or not isinstance(column.this, exp.Identifier)
+            or _has_other_args(column, "this", "table")
+            or (column.table and column.table.lower() != source.alias_or_name.lower())
+            or column.name.lower() not in outputs
+        ):
+            return None
+        reads.append(column.name.lower())
+    with_.pop()
+    return select, outputs, reads
+
+
+def unchanged_inline_ephemeral_reads(base_sql: str, current_sql: str) -> list[str] | None:
+    """Prove the same direct DuckDB reads and types across two dbt-inlined queries.
+
+    The caller verifies that the only CTE in each query represents the same
+    ephemeral model. Matching literal expressions (including scalar casts)
+    make the selected types independent of any external schema.
+    """
+    try:
+        base = _inline_literal_projection(base_sql)
+        current = _inline_literal_projection(current_sql)
+        if base is not None and current is not None:
+            old_select, old_outputs, _ = base
+            select, outputs, reads = current
+            if (
+                old_select == select
+                and reads
+                and all(old_outputs.get(name) == outputs[name] for name in reads)
+            ):
+                return sorted(set(reads))
+    except (sqlglot.errors.SqlglotError, ValueError, RecursionError):
+        return None
+    return None
+
+
 def _nearest_source(scope, alias):
     """The source an explicitly qualified reference resolves to, nearest scope first.
 
