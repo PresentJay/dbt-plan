@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Start the MCP server from the MCP Registry entry. Clients imported it as
   `uvx dbt-plan`, which ran the analysis CLI and exited; the entry now runs
   `dbt-plan-mcp` with the `mcp` extra. (#386)
+- Resolve the root project's compiled SQL when a package name matches a model
+  directory. Use scannable SQL declared in the manifest to distinguish standard
+  and flat layouts, including projects with Python models. (#332)
 
 ### Changed
 
