@@ -1894,6 +1894,33 @@ class TestAudit24RulesAgainstRealDbt:
             pytest.param(
                 "id",
                 "",
+                "cast(1 as integer) as id, 2 as amount",
+                "cast(1 as varchar) as id, 2 as amount",
+                "New column types: [{'column_name': 'id'",
+                2,
+                id="type-only",
+            ),
+            pytest.param(
+                "id",
+                "",
+                "cast(1 as integer) as id, 2 as amount",
+                "cast(3 as integer) as id, 2 as amount",
+                None,
+                0,
+                id="same-type-value-edit",
+            ),
+            pytest.param(
+                "id",
+                "",
+                "cast(1 as integer) as id, cast(2 as integer) as amount",
+                "cast(1 as integer) as id, cast(2 as varchar) as amount",
+                None,
+                0,
+                id="unused-type-edit",
+            ),
+            pytest.param(
+                "id",
+                "",
                 "current_timestamp as id, 2 as amount",
                 "current_timestamp as id",
                 None,
@@ -1942,6 +1969,14 @@ class TestAudit24RulesAgainstRealDbt:
             assert "cascade.broken_ref" in findings
         else:
             assert "cascade.build_failure" in findings
+            if dbt_error and dbt_error.startswith("New column types:"):
+                assert any(
+                    finding["rule_code"] == "cascade.build_failure"
+                    and finding["source"]["name"] == "stg_orders"
+                    and finding["affected"]["name"] == "fct_orders"
+                    and "type changed for selected columns: id" in finding["message"]
+                    for finding in report["findings"]
+                )
 
     def test_materialization_change_is_reported_and_executed(self, rule_project):
         model = rule_project / "models/fct_orders.sql"
