@@ -749,6 +749,7 @@ def analyze_cascade_impacts(
     columns_read_of: Callable[[str, str], list[str] | None] | None = None,
     set_width_mismatch_of: Callable[[str], tuple[int, int] | None] | None = None,
     star_sources_of: Callable[[str], set[str] | None] | None = None,
+    unchanged_ephemeral_reads_of: Callable[[str, str], list[str] | None] | None = None,
 ) -> tuple[list[DDLPrediction], dict[str, list[str]]]:
     """Analyze cascade impacts of column changes on downstream nodes.
 
@@ -775,6 +776,8 @@ def analyze_cascade_impacts(
             in a downstream model whose compiled SQL is unchanged.
         star_sources_of: model_name → set of upstream model names that supply
             any star projection in that model, or None when ambiguous/unreadable.
+        unchanged_ephemeral_reads_of: (child ID, ephemeral ID) → proven reads
+            when the child keeps its output names and types, or None.
 
     Returns:
         (updated_predictions, downstream_map)
@@ -845,6 +848,7 @@ def analyze_cascade_impacts(
 
         downstream_to_check = [] if ignore_incremental else downstream_nids
         impacts: list[DownstreamImpact] = []
+        verified_ephemeral_reads: dict[str, list[str]] = {}
         star_reachable: set[str] | None = None
         if cascade_removed and star_sources_of is not None:
             star_reachable = {pred.model_name}
@@ -878,7 +882,16 @@ def analyze_cascade_impacts(
             ds_osc = ds_node.on_schema_change or "ignore"
             failure = None
             if ds_mat == "incremental" and ds_osc == "fail":
-                failure = "upstream schema changed, on_schema_change=fail"
+                if (
+                    pred.materialization == "ephemeral"
+                    and stored_curr is not None
+                    and unchanged_ephemeral_reads_of is not None
+                    and (reads := unchanged_ephemeral_reads_of(ds_nid, node_id)) is not None
+                    and not {col.lower() for col in cascade_removed}.intersection(reads)
+                ):
+                    verified_ephemeral_reads[ds_nid] = reads
+                else:
+                    failure = "upstream schema changed, on_schema_change=fail"
             elif ds_mat != "ephemeral" and set_width_mismatch_of:
                 if widths := set_width_mismatch_of(ds_node.name):
                     failure = f"positional set operation has different branch widths ({widths[0]} and {widths[1]})"
@@ -946,7 +959,13 @@ def analyze_cascade_impacts(
                     # search fires on a comment, a string literal, and any column of
                     # the same name on a different table. It stays as the fallback,
                     # because a refusal must widen what gets reported, never narrow it.
-                    read = columns_read_of(ds_node.name, lost_model) if columns_read_of else None
+                    read = (
+                        verified_ephemeral_reads.get(ds_node.node_id)
+                        if lost_model == pred.model_name
+                        else None
+                    )
+                    if read is None and columns_read_of:
+                        read = columns_read_of(ds_node.name, lost_model)
                     matches = (
                         tuple(col for col in removed if ds_sql and patterns[col].search(ds_sql))
                         if read is None

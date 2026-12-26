@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from dbt_plan.columns import extract_columns
+from dbt_plan.columns import extract_columns, unchanged_inline_ephemeral_reads
 
 
 class TestLibraryReExports:
@@ -310,3 +310,11 @@ class TestBOMHandling:
         sql = "SELECT id FROM users"
         result = extract_columns(sql)
         assert result == ["id"]
+
+
+def test_inline_ephemeral_proof_requires_one_statement_in_each_revision():
+    base = "with stage as (select 1 as id, 2 as amount) select id from stage"
+    current = "with stage as (select 1 as id) select id from stage"
+    assert unchanged_inline_ephemeral_reads(base, current) == ["id"]
+    assert unchanged_inline_ephemeral_reads(base, current + "; select 1 as unrelated") is None
+    assert unchanged_inline_ephemeral_reads(base + "; select 1 as unrelated", current) is None
