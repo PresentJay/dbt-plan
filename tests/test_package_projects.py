@@ -19,6 +19,7 @@ import json
 import pytest
 
 from dbt_plan.cli import _find_compiled_dir
+from tests.test_dbt_e2e import _dbt_plan
 
 
 def _sql(path, body="SELECT 1 AS a"):
@@ -26,12 +27,120 @@ def _sql(path, body="SELECT 1 AS a"):
     path.write_text(body, encoding="utf-8")
 
 
-def _manifest(target, project_name):
+def _manifest(target, project_name, nodes=None):
     target.mkdir(parents=True, exist_ok=True)
     (target / "manifest.json").write_text(
-        json.dumps({"nodes": {}, "child_map": {}, "metadata": {"project_name": project_name}}),
+        json.dumps(
+            {"nodes": nodes or {}, "child_map": {}, "metadata": {"project_name": project_name}}
+        ),
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize("with_python", [False, True], ids=["sql-only", "mixed"])
+def test_package_named_models_keeps_root_sql(tmp_path, with_python):
+    target = tmp_path / "target"
+    compiled = target / "compiled"
+    root_sql = compiled / "review/models/orders.sql"
+    package_sql = compiled / "models/models/orders.sql"
+    _sql(root_sql, "SELECT id, doomed FROM raw")
+    _sql(package_sql, "SELECT id FROM raw_pkg")
+    nodes = {
+        "model.review.orders": {
+            "name": "orders",
+            "config": {"materialized": "incremental", "on_schema_change": "sync_all_columns"},
+            "original_file_path": "models/orders.sql",
+        },
+        "model.models.orders": {"name": "orders", "original_file_path": "models/orders.sql"},
+    }
+    if with_python:
+        python_path = "models/models/forecast.py"
+        _sql(compiled / python_path, "def model(dbt, session): pass")
+        nodes["model.review.forecast"] = {
+            "name": "forecast",
+            "language": "python",
+            "original_file_path": python_path,
+        }
+        nodes["model.models.forecast"] = {
+            "name": "forecast",
+            "language": "python",
+            "original_file_path": "models/forecast.py",
+        }
+    _manifest(target, "review", nodes)
+
+    project = ["--project-dir", str(tmp_path)]
+    stats = _dbt_plan(["stats", *project])
+    assert stats.returncode == 0, stats.stderr
+    assert "Model SQL present: 1/1 SQL model(s)" in stats.stdout
+    assert "Missing model SQL" not in stats.stdout
+    if with_python:
+        assert "Manifest-only model nodes: 1" in stats.stdout
+
+    snapshot = _dbt_plan(["snapshot", *project])
+    assert snapshot.returncode == 0, snapshot.stderr
+    baseline = tmp_path / ".dbt-plan/base/compiled"
+    assert list(baseline.rglob("*.sql")) == [baseline / "models/orders.sql"]
+    assert (baseline / "models/orders.sql").read_bytes() == root_sql.read_bytes()
+
+    check = ["check", "--format", "text", *project]
+    _sql(package_sql, "SELECT id, extra FROM raw_pkg")
+    unchanged = _dbt_plan(check)
+    assert unchanged.returncode == 0, unchanged.stdout + unchanged.stderr
+
+    _sql(root_sql, "SELECT id FROM raw")
+    dropped = _dbt_plan(check)
+    assert dropped.returncode == 1, dropped.stdout + dropped.stderr
+    assert "DROP COLUMN" in dropped.stdout and "doomed" in dropped.stdout
+
+
+def test_flat_model_paths_can_include_project_name(tmp_path):
+    target = tmp_path / "target"
+    compiled = target / "compiled"
+    paths = {
+        "orders": "review/orders.sql",
+        "items": "review/models/items.sql",
+        "catalog": "models/catalog.sql",
+    }
+    for path in paths.values():
+        _sql(compiled / path)
+    _manifest(
+        target,
+        "review",
+        {
+            f"model.review.{name}": {"name": name, "original_file_path": path}
+            for name, path in paths.items()
+        },
+    )
+
+    project = ["--project-dir", str(tmp_path)]
+    stats = _dbt_plan(["stats", *project])
+    assert stats.returncode == 0, stats.stderr
+    assert "Model SQL present: 3/3 SQL model(s)" in stats.stdout
+    snapshot = _dbt_plan(["snapshot", *project])
+    assert snapshot.returncode == 0, snapshot.stderr
+    baseline = tmp_path / ".dbt-plan/base/compiled"
+    assert {file.relative_to(baseline).as_posix() for file in baseline.rglob("*.sql")} == set(
+        paths.values()
+    )
+
+
+@pytest.mark.parametrize("schema_dir", ["schema.yml", "schema.yaml"])
+def test_sql_below_yaml_directory_is_not_layout_evidence(tmp_path, schema_dir):
+    target = tmp_path / "target"
+    compiled = target / "compiled"
+    excluded = f"models/{schema_dir}/forecast.sql"
+    _sql(compiled / excluded)
+    _sql(compiled / "review/models/orders.SQL")
+    _manifest(
+        target,
+        "review",
+        {
+            "model.review.orders": {"name": "orders", "original_file_path": r"models\orders.SQL"},
+            "model.review.forecast": {"name": "forecast", "original_file_path": excluded},
+        },
+    )
+
+    assert _find_compiled_dir(target) == (compiled / "review", ("models",))
 
 
 class TestPackagesNoLongerBlock:

@@ -8,7 +8,7 @@ import shutil
 import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from dbt_plan.config import ConfigError
@@ -352,6 +352,31 @@ def _provenance_problems(
     return problems
 
 
+def _has_exclusive_root_sql(layout: CompiledLayout, flat_root: Path, manifest: dict) -> bool:
+    """Only a scan of the manifest-named root finds its declared model SQL."""
+    from dbt_plan.diff import iter_model_sql
+    from dbt_plan.manifest import build_model_id_index
+
+    declared_sql: set[str] = set()
+    for node_id, model in build_model_id_index(manifest).items():
+        node = manifest["nodes"][node_id]
+        if node.get("language") not in (None, "sql") or model.materialization == "snapshot":
+            continue
+        declared = node.get("original_file_path")
+        if isinstance(declared, str) and declared:
+            path = PurePosixPath(declared.replace("\\", "/"))
+            if path.suffix.lower() == ".sql":
+                declared_sql.add(path.as_posix())
+
+    def has_declared_sql(root: Path) -> bool:
+        return any(
+            sql.relative_to(root).as_posix() in declared_sql
+            for sql in iter_model_sql(root, layout.model_dirs)
+        )
+
+    return bool(declared_sql) and has_declared_sql(layout.root) and not has_declared_sql(flat_root)
+
+
 def _find_compiled_dir(
     target_dir: Path, *, manifest_path: Path | None = None
 ) -> CompiledLayout | None:
@@ -403,8 +428,8 @@ def _find_compiled_dir(
     # rather than scanning nothing.
     model_dirs = model_dirs or ("models",)
 
-    # Flat layout: the model directories sit directly under compiled/.
-    if any((compiled / name).is_dir() for name in model_dirs):
+    flat = any((compiled / name).is_dir() for name in model_dirs)
+    if flat and not root_project:
         return CompiledLayout(compiled, model_dirs)
 
     candidates = [
@@ -412,6 +437,18 @@ def _find_compiled_dir(
         for d in sorted(compiled.iterdir())
         if d.is_dir() and any((d / name).is_dir() for name in model_dirs)
     ]
+    if flat:
+        # A package named after a model directory can look like a flat root.
+        # Keep flat precedence unless only the named root has declared model SQL.
+        named_root = next(
+            (candidate for candidate in candidates if candidate.name == root_project), None
+        )
+        if named_root is not None:
+            layout = CompiledLayout(named_root, model_dirs)
+            if _has_exclusive_root_sql(layout, compiled, raw):
+                return layout
+        return CompiledLayout(compiled, model_dirs)
+
     if not candidates:
         return None
     if len(candidates) > 1:
