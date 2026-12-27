@@ -56,10 +56,16 @@ def _dbt_compile(project_dir: Path):
     assert result.returncode == 0, f"dbt compile failed: {result.stderr}"
 
 
+def _default_policy_env() -> dict[str, str]:
+    """The caller's environment without the DBT_PLAN_* settings that override a project's policy."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("DBT_PLAN_")}
+
+
 def _dbt_plan(args: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess:
     """Run dbt-plan CLI."""
     return subprocess.run(
         _DBT_PLAN_ARGV + args,
+        env=_default_policy_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -330,6 +336,11 @@ FROM {{ ref('stg_orders') }}
         assert "DESTRUCTIVE" in result.stdout
         assert "DROP COLUMN" in result.stdout
         assert "customer_uuid" in result.stdout
+
+    def test_destructive_change_ignores_the_callers_policy(self, dbt_project, monkeypatch):
+        """A DBT_PLAN_FAIL_ON set in the developer's shell does not reach the CLI."""
+        monkeypatch.setenv("DBT_PLAN_FAIL_ON", "never")
+        self.test_destructive_change_detected(dbt_project)
 
     def test_safe_table_change(self, dbt_project):
         """Modify table model → CREATE OR REPLACE → SAFE."""
@@ -1560,7 +1571,7 @@ def test_generated_workflow_compiles_reports_and_gates_real_changes(
     runner = tmp_path / "runner"
     runner.mkdir()
     env = {
-        **os.environ,
+        **_default_policy_env(),
         "PATH": str(_VENV_BIN) + os.pathsep + os.environ.get("PATH", ""),
         "RUNNER_TEMP": str(runner),
         "GITHUB_OUTPUT": str(runner / "outputs"),
