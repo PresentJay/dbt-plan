@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from dbt_plan.columns import extract_columns, unchanged_inline_ephemeral_reads
+from dbt_plan.columns import compare_inline_ephemeral_reads, extract_columns
 
 
 class TestLibraryReExports:
@@ -315,6 +315,17 @@ class TestBOMHandling:
 def test_inline_ephemeral_proof_requires_one_statement_in_each_revision():
     base = "with stage as (select 1 as id, 2 as amount) select id from stage"
     current = "with stage as (select 1 as id) select id from stage"
-    assert unchanged_inline_ephemeral_reads(base, current) == ["id"]
-    assert unchanged_inline_ephemeral_reads(base, current + "; select 1 as unrelated") is None
-    assert unchanged_inline_ephemeral_reads(base + "; select 1 as unrelated", current) is None
+    assert compare_inline_ephemeral_reads(base, current) == (["id"], [])
+    assert compare_inline_ephemeral_reads(base, current + "; select 1 as unrelated") == (None, [])
+    assert compare_inline_ephemeral_reads(base + "; select 1 as unrelated", current) == (None, [])
+
+
+def test_inline_ephemeral_compares_duckdb_cast_types():
+    query = "with stage as (select cast(1 as {}) as id) select id from stage"
+    assert compare_inline_ephemeral_reads(query.format("int"), query.format("BIGINT")) == (
+        None,
+        ["id"],
+    )
+    assert (
+        compare_inline_ephemeral_reads(query.format("text"), query.format("VARCHAR(20)"))[1] == []
+    )

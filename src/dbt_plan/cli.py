@@ -2436,18 +2436,20 @@ def _do_check(args: argparse.Namespace) -> int:
             return None
         return new_set_width_mismatch(sql, dialect, base_table_columns, current_table_columns)
 
-    def unchanged_ephemeral_reads_of(child_id: str, parent_id: str) -> list[str] | None:
-        from dbt_plan.columns import unchanged_inline_ephemeral_reads
+    def compare_ephemeral_reads_of(
+        child_id: str, parent_id: str
+    ) -> tuple[list[str] | None, list[str]]:
+        from dbt_plan.columns import compare_inline_ephemeral_reads
 
         if dialect != "duckdb" or base_manifest is None:
-            return None
+            return None, []
         compiled = []
         for revision, index, paths in (
             (base_manifest, base_node_id_index, base_paths),
             (manifest, node_id_index, current_paths),
         ):
             if (revision.get("metadata") or {}).get("adapter_type") != "duckdb":
-                return None
+                return None, []
             parent, child = index.get(parent_id), index.get(child_id)
             if (
                 not parent
@@ -2455,7 +2457,7 @@ def _do_check(args: argparse.Namespace) -> int:
                 or not child
                 or child.materialization != "incremental"
             ):
-                return None
+                return None, []
             raw = revision["nodes"][child_id]
             ctes = raw.get("extra_ctes")
             if (
@@ -2464,7 +2466,7 @@ def _do_check(args: argparse.Namespace) -> int:
                 or not isinstance(ctes[0], dict)
                 or ctes[0].get("id") != parent_id
             ):
-                return None
+                return None, []
             sql = raw.get("compiled_code")
             path = paths.get(child.name)
             if (
@@ -2472,9 +2474,9 @@ def _do_check(args: argparse.Namespace) -> int:
                 or path is None
                 or _compiled_input_evidence(child_id, raw, path, None, None) is not True
             ):
-                return None
+                return None, []
             compiled.append(sql)
-        return unchanged_inline_ephemeral_reads(*compiled)
+        return compare_inline_ephemeral_reads(*compiled)
 
     # 3d. Cascade impact analysis (extracted to predictor module)
     predictions, downstream_map = analyze_cascade_impacts(
@@ -2492,7 +2494,7 @@ def _do_check(args: argparse.Namespace) -> int:
         base_columns_of=base_table_columns.by_model,
         current_columns_of=current_table_columns.by_model,
         set_width_mismatch_of=set_width_mismatch_of,
-        unchanged_ephemeral_reads_of=unchanged_ephemeral_reads_of,
+        compare_ephemeral_reads_of=compare_ephemeral_reads_of,
         columns_read_of=_make_reference_reader(
             current_paths,
             node_index,

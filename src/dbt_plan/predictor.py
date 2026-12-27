@@ -749,7 +749,8 @@ def analyze_cascade_impacts(
     columns_read_of: Callable[[str, str], list[str] | None] | None = None,
     set_width_mismatch_of: Callable[[str], tuple[int, int] | None] | None = None,
     star_sources_of: Callable[[str], set[str] | None] | None = None,
-    unchanged_ephemeral_reads_of: Callable[[str, str], list[str] | None] | None = None,
+    compare_ephemeral_reads_of: Callable[[str, str], tuple[list[str] | None, list[str]]]
+    | None = None,
 ) -> tuple[list[DDLPrediction], dict[str, list[str]]]:
     """Analyze cascade impacts of column changes on downstream nodes.
 
@@ -776,8 +777,8 @@ def analyze_cascade_impacts(
             in a downstream model whose compiled SQL is unchanged.
         star_sources_of: model_name → set of upstream model names that supply
             any star projection in that model, or None when ambiguous/unreadable.
-        unchanged_ephemeral_reads_of: (child ID, ephemeral ID) → proven reads
-            when the child keeps its output names and types, or None.
+        compare_ephemeral_reads_of: (child ID, ephemeral ID) → proven unchanged
+            reads (or None) and selected columns with changed explicit types.
 
     Returns:
         (updated_predictions, downstream_map)
@@ -834,7 +835,13 @@ def analyze_cascade_impacts(
                 cascade_removed = sorted(set(stored_base) - set(stored_curr))
                 cascade_added = sorted(set(stored_curr) - set(stored_base))
 
-        if not cascade_removed and not cascade_added:
+        column_names_changed = bool(cascade_removed or cascade_added)
+        compare_ephemeral = (
+            compare_ephemeral_reads_of
+            if pred.materialization == "ephemeral" and stored_curr is not None
+            else None
+        )
+        if not column_names_changed and compare_ephemeral is None:
             continue
 
         # Every model this change removes a column from, keyed by name: the changed
@@ -882,17 +889,22 @@ def analyze_cascade_impacts(
             ds_osc = ds_node.on_schema_change or "ignore"
             failure = None
             if ds_mat == "incremental" and ds_osc == "fail":
-                if (
-                    pred.materialization == "ephemeral"
-                    and stored_curr is not None
-                    and unchanged_ephemeral_reads_of is not None
-                    and (reads := unchanged_ephemeral_reads_of(ds_nid, node_id)) is not None
-                    and not {col.lower() for col in cascade_removed}.intersection(reads)
-                ):
-                    verified_ephemeral_reads[ds_nid] = reads
-                else:
-                    failure = "upstream schema changed, on_schema_change=fail"
-            elif ds_mat != "ephemeral" and set_width_mismatch_of:
+                reads, changed_types = (
+                    compare_ephemeral(ds_nid, node_id) if compare_ephemeral else (None, [])
+                )
+                if changed_types:
+                    failure = (
+                        f"upstream type changed for selected columns: {', '.join(changed_types)}"
+                        " (on_schema_change=fail)"
+                    )
+                elif column_names_changed:
+                    if reads is not None and not {
+                        col.lower() for col in cascade_removed
+                    }.intersection(reads):
+                        verified_ephemeral_reads[ds_nid] = reads
+                    else:
+                        failure = "upstream schema changed, on_schema_change=fail"
+            elif column_names_changed and ds_mat != "ephemeral" and set_width_mismatch_of:
                 if widths := set_width_mismatch_of(ds_node.name):
                     failure = f"positional set operation has different branch widths ({widths[0]} and {widths[1]})"
             if failure:
