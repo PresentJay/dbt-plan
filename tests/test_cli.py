@@ -2072,6 +2072,9 @@ def test_version_aliases_do_not_create_phantom_artifacts(tmp_path, capsys, missi
     data = json.loads(capsys.readouterr().out)
     assert code == {"current": 1, "baseline": 2, "neither": 0}[missing]
     assert data["uncompiled_models"] == (["orders_current"] if missing == "current" else [])
+    if missing == "current":
+        assert data["models"] == []
+        assert data["findings"][0]["affected"]["unique_id"] == "model.p.orders.v2"
     if missing == "baseline":
         assert "orders_current" in data["baseline_problem"]
         assert "orders_v2" not in data["baseline_problem"]

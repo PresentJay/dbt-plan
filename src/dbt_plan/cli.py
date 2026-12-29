@@ -2042,6 +2042,7 @@ def _do_check(args: argparse.Namespace) -> int:
     model_node_ids: dict[str, str] = {}  # model_name → node_id for batch downstream
     model_cols: dict[str, tuple[list[str] | None, list[str] | None]] = {}  # for cascade
     column_evidence: dict[str, Evidence] = {}
+    uncompiled_names = set(uncompiled_models)
 
     for diff in model_diffs:
         # A current lookup alias can shadow a removed model's compiled name.
@@ -2053,8 +2054,9 @@ def _do_check(args: argparse.Namespace) -> int:
             _log(f"SKIP {diff.model_name}: not found in any manifest")
             continue
 
+        status = "uncompiled" if diff.model_name in uncompiled_names else diff.status
         _log(
-            f"{diff.status.upper()} {diff.model_name}: "
+            f"{status.upper()} {diff.model_name}: "
             f"{node.materialization}, on_schema_change={node.on_schema_change}"
         )
         base_sql = _read_diff_sql(diff.base_sql, diff.base_path)
@@ -2574,7 +2576,10 @@ def _do_check(args: argparse.Namespace) -> int:
         exposure_index=build_exposure_index(manifest),
         model_cols=model_cols,
     )
-    for pred in predictions:
+    # Report active models without SQL through the existing input refusal. Keep
+    # the file-diff predictions for the legacy gate and its cascade acknowledgements.
+    report_predictions = [pred for pred in predictions if pred.model_name not in uncompiled_names]
+    for pred in report_predictions:
         if pred.downstream_impacts:
             _log(f"  Cascade impacts for {pred.model_name}: {len(pred.downstream_impacts)}")
         if pred.downstream_exposures:
@@ -2582,7 +2587,7 @@ def _do_check(args: argparse.Namespace) -> int:
 
     # 4. Format output
     check_result = CheckResult(
-        predictions,
+        report_predictions,
         downstream_map,
         parse_failures,
         skipped_models,
@@ -2600,7 +2605,7 @@ def _do_check(args: argparse.Namespace) -> int:
     # Enrich only the transport copy with a proven SQL diff, leaving analysis
     # and model policy unchanged. Manifest fallback/partial sets are not proof.
     fact_predictions = []
-    for pred in predictions:
+    for pred in report_predictions:
         before, after = model_cols.get(pred.model_name, (None, None))
         column_origin = column_evidence.get(pred.model_name)
         if (
@@ -2649,7 +2654,8 @@ def _do_check(args: argparse.Namespace) -> int:
         print(format_text(check_result, color=False if no_color else None))
 
     # 5. Exit code
-    return _exit_code_for(check_result, config.warning_exit_code, config.fail_on)
+    policy_result = _replace(check_result, predictions=predictions)
+    return _exit_code_for(policy_result, config.warning_exit_code, config.fail_on)
 
 
 _CI_WORKFLOW = """\
