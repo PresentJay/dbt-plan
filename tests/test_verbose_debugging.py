@@ -601,11 +601,7 @@ class TestVerboseEdgeCases:
 
     def test_verbose_with_removed_model(self, tmp_path, capsys):
         """Verbose shows REMOVED for deleted models."""
-        manifest = _manifest_with_nodes(
-            {
-                "old_model": {"materialization": "table"},
-            }
-        )
+        manifest = _manifest_with_nodes({})
         base_manifest = _manifest_with_nodes(
             {
                 "old_model": {"materialization": "table"},

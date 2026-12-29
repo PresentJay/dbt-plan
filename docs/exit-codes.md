@@ -7,7 +7,7 @@ upgraded.
 | Default code | Meaning | Is there a completed check report? |
 |---|---|---|
 | 0 | No blocking findings under the configured policy | Yes |
-| 1 | Destructive findings | Yes |
+| 1 | Destructive findings or a missing compiled SQL input blocked by the legacy gate | Yes |
 | 2 | Review required | Yes |
 | 3 | Execution could not complete | No reliable completed verdict |
 
@@ -53,6 +53,12 @@ still requires review even when the exit policy permits it. `run` validates the
 policy before invoking subprocesses or changing the worktree and passes it to
 `check`. `snapshot` has no `--fail-on` option.
 
+If a model is active in the current manifest and only its baseline SQL can be
+scanned, `check` reports a `missing_compiled_sql` refusal with warning severity.
+The existing exit policy still applies the blocking level and resource
+acknowledgements previously used for that file disappearance, so the CLI can
+exit 1 with a warning report. The refusal's compiled path is `null`.
+
 Only the exact lowercase values above are valid. The resolved value is validated
 after all overrides: a valid higher layer may replace an invalid lower value,
 but an invalid winning value is a configuration error (exit 3), before analysis
@@ -71,8 +77,8 @@ The Action's `fail-on: destructive|warning|never` and generated workflow's
 `FAIL_ON` own the CI gate. Their analysis and rendering calls override the new
 file/environment `fail_on` setting while retaining resource acknowledgements.
 With `warning_exit_code: 1`, the wrappers use 2 for warnings so that code 1
-continues to identify an active destructive finding. Direct CLI calls retain
-the configured code. `warning_exit_code: 0` still opts
+continues to identify a result blocked by the destructive policy. Direct CLI
+calls retain the configured code. `warning_exit_code: 0` still opts
 out of warnings even when the Action input is `warning`. This differs deliberately
 from the explicit CLI `--fail-on warning`, which forces warnings to fail.
 The wrappers set the override before reading configuration; an invalid lower
@@ -108,7 +114,7 @@ code=0
 dbt-plan check --format json > dbt-plan-report.json || code=$?
 case "$code" in
   0) ;;                                      # passed the configured policy
-  1) echo "Destructive findings" >&2; exit 1 ;;
+  1) echo "Blocking result; inspect the report" >&2; exit 1 ;;
   2) echo "Review required; inspect the report" >&2 ;;  # explicit allow-warning policy
   3) echo "Check failed; fix stderr errors and rerun" >&2; exit 3 ;;
   *) echo "Unexpected status: $code" >&2; exit "$code" ;;

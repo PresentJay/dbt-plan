@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from dbt_plan.cli import _do_check, _do_snapshot
+from dbt_plan_mcp.report_validation import report_severity, validate_report
 
 
 def _manifest(models: dict[str, dict], project_name: str = "my_project") -> dict:
@@ -70,6 +71,130 @@ def _snapshot(project_dir: Path) -> None:
 @pytest.fixture
 def project(tmp_path):
     return tmp_path
+
+
+@pytest.fixture
+def orders(project, monkeypatch):
+    for key in ("DBT_PLAN_FAIL_ON", "DBT_PLAN_WARNING_EXIT_CODE", "DBT_PLAN_ACKNOWLEDGE"):
+        monkeypatch.delenv(key, raising=False)
+    manifest = _manifest({"dim_books": {}, "fct_orders": {"materialized": "incremental"}})
+    manifest["nodes"]["model.my_project.fct_orders"].update(
+        original_file_path="models/orders.sql",
+        compiled_path="target/compiled/my_project/models/fct_orders.sql",
+        unrendered_config={"on_schema_change": "sync_all_columns"},
+    )
+    sql = {"dim_books": "SELECT id FROM raw", "fct_orders": "SELECT id, qty FROM raw"}
+    return manifest, sql
+
+
+@pytest.mark.parametrize(
+    "change,code,rule,reason,severity",
+    [
+        ("missing", 1, "input.refusal", "missing_compiled_sql", "warning"),
+        ("link", 1, "input.refusal", "missing_compiled_sql", "warning"),
+        ("deleted", 1, "ddl.model_removed", "column_diff_checked", "destructive"),
+        ("drop", 1, "ddl.drop_column", "column_diff_checked", "destructive"),
+        ("baseline", 2, "input.refusal", "baseline_unknown", "warning"),
+    ],
+)
+def test_missing_compiled_sql_is_distinct_from_deletion(
+    project, orders, capsys, change, code, rule, reason, severity
+):
+    manifest, sql = orders
+    current_path = Path("target/compiled/my_project/models/fct_orders.sql")
+    baseline_sql = {"dim_books": sql["dim_books"]} if change == "baseline" else sql
+    _write_target(project, baseline_sql, manifest)
+    _snapshot(project)
+    if change != "baseline":
+        baseline_path = next((project / ".dbt-plan/base").rglob("fct_orders.sql"))
+    capsys.readouterr()
+
+    if change == "deleted":
+        del manifest["nodes"]["model.my_project.fct_orders"]
+    else:
+        manifest["nodes"]["model.my_project.fct_orders"]["original_file_path"] = "models/new.sql"
+    if change == "drop":
+        sql["fct_orders"] = "SELECT id FROM raw"
+    _write_target(project, sql, manifest)
+    if change in {"missing", "link", "deleted"}:
+        (project / current_path).unlink()
+    if change == "link":
+        try:
+            (project / current_path).symlink_to(baseline_path)
+        except (NotImplementedError, OSError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+
+    assert _do_check(_check_args(project, fmt="json")) == code
+    report = validate_report(json.loads(capsys.readouterr().out))
+    assert report_severity(report) == severity
+    fact = next(fact for fact in report["findings"] if fact["evidence"]["reason_code"] == reason)
+    assert fact["rule_code"] == rule
+    assert fact["severity"] == severity
+    if change == "deleted":
+        assert fact["source"]["original_file_path"] == "models/orders.sql"
+    elif change != "baseline":
+        assert fact["source"]["original_file_path"] == "models/new.sql"
+
+    if change in {"missing", "link"}:
+        assert report["uncompiled_models"] == ["fct_orders"]
+        assert report["models"] == []
+        assert fact["evidence"]["compiled_path"] is None
+        assert fact["evidence"]["state"] == "unknown"
+        for fmt in ("text", "github"):
+            assert _do_check(_check_args(project, fmt=fmt)) == code
+            output = capsys.readouterr().out
+            assert "models/new.sql" in output
+            assert "The compile is incomplete" in output
+            assert "MODEL REMOVED" not in output
+            assert "fct_orders.sql" not in output
+    elif change == "deleted":
+        assert report["uncompiled_models"] == []
+        assert fact["evidence"]["compiled_path"] == baseline_path.relative_to(project).as_posix()
+    elif change == "drop":
+        assert fact["column"] == "qty"
+        assert fact["evidence"]["compiled_path"] == current_path.as_posix()
+    else:
+        assert report["baseline_problem"] == "Baseline compiled SQL is missing for: fct_orders"
+
+
+@pytest.mark.parametrize(
+    "fail_on,warning_code,acknowledge,code",
+    [
+        (None, 0, None, 1),
+        (None, 7, "fct_orders,reader", 7),
+        ("destructive", 7, None, 1),
+        ("destructive", 7, "fct_orders", 1),
+        ("destructive", 7, "fct_orders,reader", 0),
+        ("warning", 0, "fct_orders,reader", 2),
+        ("never", 7, None, 0),
+    ],
+)
+def test_missing_compile_keeps_the_existing_gate(
+    project, orders, capsys, fail_on, warning_code, acknowledge, code
+):
+    manifest, sql = orders
+    manifest["nodes"]["model.my_project.reader"] = {
+        "name": "reader",
+        "config": {"materialized": "table"},
+    }
+    manifest["child_map"]["model.my_project.fct_orders"] = ["model.my_project.reader"]
+    sql["reader"] = "SELECT qty FROM fct_orders"
+    models_dir = _write_target(project, sql, manifest)
+    _snapshot(project)
+    (models_dir / "fct_orders.sql").unlink()
+    (project / ".dbt-plan.yml").write_text(f"warning_exit_code: {warning_code}\n")
+    capsys.readouterr()
+
+    args = _check_args(project, fmt="json")
+    args.fail_on = fail_on
+    args.acknowledge = acknowledge
+    args.verbose = True
+    assert _do_check(args) == code
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert [fact["rule_code"] for fact in report["findings"]] == ["input.refusal"]
+    assert "UNCOMPILED fct_orders" in captured.err
+    assert "Cascade impacts for fct_orders" not in captured.err
 
 
 class TestFalseSafeOnPartialCompile:
