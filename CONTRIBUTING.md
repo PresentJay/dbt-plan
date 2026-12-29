@@ -58,10 +58,12 @@ whether CI is waiting for approval or running, and the result with links to fail
 jobs and steps. You do not need to ask a maintainer to interpret an approval wait
 as a test failure.
 
-If the status comment is missing or delayed, open the PR's **Checks** tab and
-look for `CI` on the current commit. If the run has no jobs yet, look up the
-commit in the [CI workflow runs](https://github.com/PresentJay/dbt-plan/actions/workflows/ci.yml)
-to see whether it is waiting for execution approval.
+If the status comment is missing or shows an older commit, look for GitHub's
+**Awaiting approval** status on the PR. Open the PR's **Checks** tab and look
+for `CI` on the current commit. If no jobs are listed yet, find that commit in
+the [CI workflow runs](https://github.com/PresentJay/dbt-plan/actions/workflows/ci.yml)
+to check whether the run is waiting for execution approval. You can also post
+`/ci` to request a status comment for the current commit.
 
 | Comment | Who can use it | What happens |
 |---|---|---|
@@ -77,8 +79,8 @@ or approval-waiting runs are not restarted by `/ci retry`; a maintainer can insp
 the run in Actions when manual intervention is needed. A retry never approves an
 unreviewed external commit. Execution approval does not approve or merge the PR.
 
-Post commands as new comments, not edits or code blocks. Status refreshes happen
-when the PR changes or CI starts/finishes; this is event-driven, not a live job log.
+Post commands as new comments, not edits or code blocks. Automatic status
+refreshes follow CI run events. The first comment may arrive after the PR opens.
 Commands queued together are reconciled using the latest authorized command.
 
 The feedback workflow only runs code from the repository's default branch and

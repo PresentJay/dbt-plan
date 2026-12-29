@@ -32,7 +32,6 @@ async function resolve({ github, context }) {
     return payload.issue.pull_request && payload.comment.user.type !== 'Bot'
       && command(payload.comment.body) ? [payload.issue.number] : [];
   }
-  if (eventName === 'pull_request_target') return [payload.pull_request.number];
   if (eventName === 'workflow_dispatch') {
     const number = Number(payload.inputs?.pr);
     return Number.isSafeInteger(number) && number > 0 ? [number] : [];
@@ -112,7 +111,7 @@ async function report({ github, context, number, now = Date.now() }) {
     retryAt: previous.head === pr.head.sha ? previous.retryAt || 0 : 0 };
 
   async function publish(notice = '', submitted = '') {
-    // A synchronize event will post the new head. Never overwrite it with old results.
+    // Never publish results for a head that changed while we were checking CI.
     const current = await client.get('/pulls/{pull_number}', { pull_number: number });
     if (current.state !== 'open' || current.head.sha !== pr.head.sha) return false;
     const body = render(context, pr, run, jobs, state, notice, submitted);
