@@ -24,10 +24,12 @@ def test_feedback_executes_only_default_branch_code():
 
 def test_feedback_serializes_per_pr_and_listens_for_results():
     workflow = (ROOT / ".github/workflows/ci-feedback.yml").read_text(encoding="utf-8")
-    assert "pull_request_target:" in workflow
+    assert "pull_request_target:" not in workflow
     assert "issue_comment:" in workflow
+    assert "workflow_run:" in workflow
     assert "workflows: [CI]" in workflow
     assert "types: [requested, in_progress, completed]" in workflow
+    assert "workflow_dispatch:" in workflow
     assert "group: ci-feedback-${{ matrix.pr }}" in workflow
     assert "cancel-in-progress: false" in workflow
     assert "contents: write" not in workflow

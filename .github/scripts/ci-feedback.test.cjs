@@ -23,8 +23,8 @@ function fixture(options = {}) {
     steps: [{ name: 'Run ruff format --check src/ tests/', conclusion: 'failure' }] }];
   const comments = [];
   const calls = [];
-  const context = { repo: { owner: 'owner', repo: 'repo' }, eventName: 'pull_request_target',
-    payload: { repository: { default_branch: 'main' }, pull_request: pr } };
+  const context = { repo: { owner: 'owner', repo: 'repo' }, eventName: 'workflow_run',
+    payload: { repository: { default_branch: 'main' }, workflow_run: run } };
   const f = { pr, run, jobs, comments, calls, context, runs: [run], permissions: {}, reads: 0 };
   Object.assign(f, options);
   f.github = {
@@ -89,17 +89,21 @@ function fixture(options = {}) {
 
 test('fork workflow events with empty PR arrays resolve by exact repo, branch and SHA', async () => {
   const f = fixture();
-  f.context.eventName = 'workflow_run';
-  f.context.payload.workflow_run = f.run;
   assert.deepEqual(await resolve(f), [7]);
   f.run.head_sha = 'b'.repeat(40);
+  assert.deepEqual(await resolve(f), []);
+});
+
+test('the retired pull request target event does not resolve a PR', async () => {
+  const f = fixture();
+  f.context.eventName = 'pull_request_target';
+  f.context.payload = { repository: f.context.payload.repository, pull_request: f.pr };
   assert.deepEqual(await resolve(f), []);
 });
 
 test('a similarly named workflow or a push event cannot control CI', async () => {
   for (const override of [{ workflow_id: 99 }, { event: 'push' }, { head_repository: { id: 99 } }]) {
     const f = fixture();
-    f.context.eventName = 'workflow_run';
     f.context.payload.workflow_run = { ...f.run, ...override };
     assert.deepEqual(await resolve(f), []);
   }
@@ -120,6 +124,7 @@ test('automatically reports approval waiting with a commit-bound maintainer comm
   const f = fixture();
   f.run.conclusion = 'action_required';
   f.jobs.length = 0;
+  assert.deepEqual(await resolve(f), [7]);
   await f.update();
   assert.match(f.body(), /Waiting for maintainer approval/);
   assert.ok(f.body().includes(`/ci approve ${SHA}`));
@@ -294,7 +299,7 @@ test('closed PRs are ignored', async () => {
 test('an automatic event processes a queued command without replaying historical comments', async () => {
   const f = fixture();
   f.command('/ci retry', undefined, { created_at: '2026-09-06T00:00:00Z' });
-  f.context.eventName = 'pull_request_target';
+  f.context.eventName = 'workflow_run';
   await f.update();
   assert.equal(f.actions().length, 0);
   f.command('/ci retry');
